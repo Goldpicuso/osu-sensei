@@ -1609,7 +1609,8 @@
     farmScales ??= new Map();
     if (!farmScales.has(farmDt)) farmScales.set(farmDt, L.buildScales(farmPool));
     const farm = L.findSimilar(farmPool, L.averageVector(ref), { filters: { stars: starsR, exclude: new Set(scores.map((s) => s.map.md5)) }, limit: 120, scales: farmScales.get(farmDt) })
-      .filter((r) => ppOf(r.map) > ppFloor).slice(0, 10).map((r) => ({ ...r, gain: gainOf(ppOf(r.map)) }));
+      // solo mapas que dan pp: ranked o approved (loved, qualified y pending no suman)
+      .filter((r) => (!r.map.status || r.map.status === 'ranked' || r.map.status === 'approved') && ppOf(r.map) > ppFloor).slice(0, 10).map((r) => ({ ...r, gain: gainOf(ppOf(r.map)) }));
     const hrShare = scores.filter((s) => modsOf(s).includes('HR')).length / scores.length;
     // Tu estilo según la comunidad: de qué son los mapas de tu top según los tags que votaron los jugadores.
     const comm = communityStyle(scores.map((s) => s.map), db);

@@ -2,14 +2,18 @@
 // 128 BPM, La menor (Am – F – C – G). Sigue las escenas de timeline.js y suma un "tic" en cada toque
 // de la página (lista en rec/<v|h>/taps.json, la escribe render.mjs).
 // Uso: node music.mjs [v|h]  → out/music-<v|h>.wav
+//      CUT=06 node music.mjs v  → la del trailer de la actualización (timeline-06.js) → out/music06-v.wav
 import { writeFileSync, existsSync, readFileSync, mkdirSync } from 'node:fs';
-import { BEAT, BAR, SCENES, DURATION, HOOK_WORDS } from './timeline.js';
+const CUT = process.env.CUT || '';
+const TL = await import(CUT ? `./timeline-${CUT}.js` : './timeline.js');
+const { BEAT, BAR, SCENES, DURATION, HOOK_WORDS } = TL;
 
 const O = process.argv[2] || 'v';
 const SR = 44100;
 const N = Math.ceil((DURATION + 1.5) * SR);
 const L = new Float32Array(N), R = new Float32Array(N);
-const taps = existsSync(`rec/${O}/taps.json`) ? JSON.parse(readFileSync(`rec/${O}/taps.json`, 'utf8')) : [];
+const REC = `rec${CUT}/${O}`;
+const taps = existsSync(`${REC}/taps.json`) ? JSON.parse(readFileSync(`${REC}/taps.json`, 'utf8')) : [];
 
 // ---------- utilidades ----------
 let seed = 12345;
@@ -85,7 +89,9 @@ const chordAt = (bar) => CHORDS[((bar % 4) + 4) % 4];
 // Bombo para el "sidechain" (el pad respira con el bombo)
 const kicks = [];
 const OUT = SCENES.find((s) => s.id === 'outro').from; // compás donde empieza el final
-const GROOVE = [3, OUT]; // compases con ritmo completo
+// partes del arreglo (el trailer de la actualización trae las suyas en timeline-06.js)
+const M = { grooveFrom: 3, arpFrom: 5, cutsFrom: 3, impactBar: 2, finalHit: bt(OUT + 2), ...(TL.MUSIC ?? {}) };
+const GROOVE = [M.grooveFrom, OUT]; // compases con ritmo completo
 const lastKickBefore = (t) => { let k = -9; for (const x of kicks) { if (x <= t) k = x; else break; } return k; };
 
 // ---------- arreglo ----------
@@ -96,10 +102,10 @@ for (let bar = 0; bar < totalBars; bar++) {
   for (let b = 0; b < 4; b++) {
     const t = bt(bar, b);
     if (t > DURATION - 0.3) continue;
-    if (groove || (outro && bar < OUT + 2)) { kicks.push(t); kick(t, outro ? 0.75 : 1); }
-    if (bar < 2 && (b === 0 || b === 2)) { kicks.push(t); kick(t, 0.45); } // latido del gancho
-    if (groove && (b === 1 || b === 3)) clap(t, bar >= 5 ? 1 : 0.7);
-    if (groove) { hat(t + BEAT / 2, 1, 0.2); if (bar >= 5) { hat(t + BEAT / 4, 0.35, -0.3); hat(t + BEAT * 3 / 4, 0.35, -0.3); } }
+    if (groove || (outro && t < M.finalHit - 0.01)) { kicks.push(t); kick(t, outro ? 0.75 : 1); }
+    if (bar < M.impactBar && (b === 0 || b === 2)) { kicks.push(t); kick(t, 0.45); } // latido del gancho
+    if (groove && (b === 1 || b === 3)) clap(t, bar >= M.arpFrom ? 1 : 0.7);
+    if (groove) { hat(t + BEAT / 2, 1, 0.2); if (bar >= M.arpFrom) { hat(t + BEAT / 4, 0.35, -0.3); hat(t + BEAT * 3 / 4, 0.35, -0.3); } }
   }
 }
 kicks.sort((a, b) => a - b);
@@ -120,12 +126,13 @@ kicks.sort((a, b) => a - b);
       l += v * (1 - det * 4); r += v * (1 + det * 4);
     }
     // filtro: cerrado en el gancho, se abre en el logo; un poco más cerrado en el final
-    const open = t < bt(2) ? 0.015 + 0.05 * (t / bt(2)) ** 2 : t < bt(OUT) ? 0.11 : 0.11 - 0.08 * Math.min(1, (t - bt(OUT)) / (BAR * 3));
+    const IB = bt(M.impactBar);
+    const open = t < IB ? 0.015 + 0.05 * (t / IB) ** 2 : t < bt(OUT) ? 0.11 : 0.11 - 0.08 * Math.min(1, (t - bt(OUT)) / (BAR * 3));
     lpL.v += (l - lpL.v) * open; lpR.v += (r - lpR.v) * open;
     const since = t - lastKickBefore(t);
-    const duck = t >= bt(3) ? 1 - 0.7 * Math.exp(-since / 0.11) : 1;
+    const duck = t >= bt(M.grooveFrom) ? 1 - 0.7 * Math.exp(-since / 0.11) : 1;
     const fadeEnd = Math.min(1, Math.max(0, (DURATION + 1.2 - t) / 1.4));
-    const amp = 0.055 * duck * fadeEnd * (t < bt(2) ? 0.5 + 0.5 * t / bt(2) : 1);
+    const amp = 0.055 * duck * fadeEnd * (t < IB ? 0.5 + 0.5 * t / IB : 1);
     L[i] += lpL.v * amp; R[i] += lpR.v * amp;
   }
 }
@@ -143,10 +150,10 @@ for (let bar = GROOVE[0]; bar < GROOVE[1]; bar++) {
 // Arpegio en semicorcheas con eco (desde el visor)
 {
   const echo = [];
-  for (let bar = 5; bar < OUT + 2; bar++) {
+  for (let bar = M.arpFrom; bar < Math.ceil(M.finalHit / BAR); bar++) {
     const ch = chordAt(bar), pat = [0, 1, 2, 1, 2, 0, 1, 2, 0, 2, 1, 2, 0, 1, 2, 1];
     for (let k = 0; k < 16; k++) {
-      const t = bt(bar) + k * BEAT / 4; if (t > DURATION - 0.5) break;
+      const t = bt(bar) + k * BEAT / 4; if (t > DURATION - 0.5 || t >= M.finalHit) break;
       const n = ch[pat[k]] + 24 + (k % 8 === 7 ? 12 : 0), f = midi(n), s0 = Math.floor(t * SR);
       const a = (k % 4 === 0 ? 0.09 : 0.06) * (bar >= OUT ? 0.8 : 1);
       let p = 0, lp = 0;
@@ -161,14 +168,18 @@ for (let bar = GROOVE[0]; bar < GROOVE[1]; bar++) {
 const sc = Object.fromEntries(SCENES.map((s) => [s.id, s]));
 // gancho: notas en cada palabra (las mismas marcas que comp.html)
 for (const w of HOOK_WORDS) pop(w.t, w.note, w.big ? 0.2 : 0.13);
-riser(bt(1), bt(2), 0.3);
+riser(bt(M.impactBar - 1), bt(M.impactBar), 0.3);
 // impacto con el logo
-crash(bt(2), 0.4); sub(bt(2), 1.6, 0.55); kick(bt(2), 1.1);
+crash(bt(M.impactBar), 0.4); sub(bt(M.impactBar), 1.6, 0.55); kick(bt(M.impactBar), 1.1);
+// título que se arma letra por letra (trailer de la actualización)
+for (const p of TL.TITLE_POPS ?? []) pop(p.t, p.note, 0.11);
 // cortes de escena
-for (const s of SCENES.slice(3)) { whoosh(s.t0, 0.14); crash(s.t0, 0.12); }
+for (const s of SCENES.slice(M.cutsFrom)) { if (s.from === M.impactBar) continue; whoosh(s.t0, 0.14); crash(s.t0, 0.12); }
+// cortes rápidos dentro de una escena
+if (TL.QUICK && sc.quick) for (const b of TL.QUICK.slice(1)) { whoosh(sc.quick.t0 + b * BEAT, 0.1); crash(sc.quick.t0 + b * BEAT, 0.08); }
 crash(sc.outro.t0, 0.3); sub(sc.outro.t0, 1.2, 0.35);
 // final
-crash(bt(OUT + 2), 0.25); kick(bt(OUT + 2), 0.9); sub(bt(OUT + 2), 1.5, 0.4);
+crash(M.finalHit, 0.25); kick(M.finalHit, 0.9); sub(M.finalHit, 1.5, 0.4);
 // toques
 for (const t of taps) tick(t);
 
@@ -185,5 +196,5 @@ for (let i = 0; i < N; i++) {
   out.writeInt16LE(Math.round(Math.max(-1, Math.min(1, sat(R[i] * g))) * 32000), 46 + i * 4);
 }
 mkdirSync('out', { recursive: true });
-writeFileSync(`out/music-${O}.wav`, out);
-console.log(`out/music-${O}.wav: ${(N / SR).toFixed(1)} s, ${taps.length} toques`);
+writeFileSync(`out/music${CUT}-${O}.wav`, out);
+console.log(`out/music${CUT}-${O}.wav: ${(N / SR).toFixed(1)} s, ${taps.length} toques`);

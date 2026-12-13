@@ -5,3 +5,6 @@ rec-log.txt
 node_modules/
 render-*.log
 rec-live-*.log
+rec06/
+rec06-*.log
+_*.mjs

@@ -45,5 +45,29 @@ ni canciones de osu!), así que no hay problema de derechos en TikTok, YouTube n
 Goldpicuso – Foreground Eclipse – From Under Cover (Caught Up In A Love Song) [Linada's Extra], 6/12/2026, 95,36 %.
 Elegido con el usuario.
 
+## Trailer de la actualización (0.4 → 0.6)
+
+- `osu-sensei-0.6-update-16x9.mp4` (Reddit) y `osu-sensei-0.6-update-vertical.mp4`, ~47 s, textos en inglés.
+- Escenas: gancho ("Your aim curves on some jumps"), título, aim curvo, golpes de más y teclas, según el tipo de mapa,
+  "Quiero practicar" con tags, "Para sumar pp", tres cortes rápidos (DT, música en el visor, chokes) y cierre.
+- Archivos propios: `timeline-06.js`, `record-06.mjs` (graba en `rec06/`), `comp-06.html`. `render.mjs` y `music.mjs`
+  son los mismos, con `CUT=06`.
+
+```
+node ../tools/serve.js 5173          (en otra terminal: la web local)
+node record-06.mjs v                 (→ rec06/v/; tarda bastante: ~3 s por cuadro)
+node record-06.mjs h
+CUT=06 node render.mjs v             (→ osu-sensei-0.6-update-vertical.mp4)
+CUT=06 node render.mjs h             (→ osu-sensei-0.6-update-16x9.mp4)
+```
+
+La grabación pone la página en modo app (usa la base de mapas publicada, que trae los tags votados por los jugadores)
+y maneja el visor desde afuera para dibujar encima la línea recta ideal y el camino real del cursor.
+Todos los datos son reales, de replays de Goldpicuso:
+- Aim curvo: LeaF – Paraclete [Another] (88 %): 40 % de errores en saltos curvos contra 9 % en los rectos.
+- Teclas: GALNERYUS – RAISE MY SWORD [AnimLoli's Expert]: en los streams, tecla 1 a 7,9 ms y tecla 2 a 18,9 ms (11 ms más tarde).
+- Chokes y música en el visor: Atarayo – Kyokuya [Moonlight].
+- Según el tipo de mapa: análisis completo de los últimos 50 replays. "Para sumar pp": perfil de Goldpicuso.
+
 El logo y el nombre de osu! aparecen solo como referencia al juego; el final dice
 "fan-made project · not affiliated with osu! or ppy". Las portadas de los mapas son las que muestra la página.

@@ -345,6 +345,7 @@
     'Donde mejor te va: {x}.': 'Where you do best: {x}.',
     'Te va parecido en todos los tipos de mapa.': 'You do about the same on every kind of map.',
     'Según el tipo de mapa': 'By kind of map',
+    'osu! está ocupado, reintentando… ({n} de 3)': 'osu! is busy, retrying… ({n} of 3)',
     'tags votados por los jugadores de osu! en {n} de tus {m} replays': 'tags voted by osu! players on {n} of your {m} replays',
     'Tipo': 'Kind',
     'Notas con error': 'Notes with errors',

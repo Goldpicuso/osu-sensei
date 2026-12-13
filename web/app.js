@@ -65,6 +65,18 @@
   // config.js (solo en la versión publicada) define window.COACH_API con la dirección del Worker.
   const API = (window.COACH_API || '').replace(/\/$/, '');
   const apiUrl = (p) => `${API}/api/${p}`;
+  // osu! a veces frena los pedidos de nuestro servidor (429: comparte dirección con otros servidores de Cloudflare).
+  // Se reintenta solo, esperando cada vez más (2, 4 y 8 segundos); onWait avisa para mostrar "osu! está ocupado…".
+  async function fetchOsu(p, onWait) {
+    for (let i = 0; ; i++) {
+      const r = await fetch(apiUrl(p));
+      if (r.status !== 502 || i >= 3) return r;
+      const j = await r.clone().json().catch(() => ({}));
+      if (!/429/.test(j.error ?? '')) return r;
+      onWait?.(i + 1);
+      await new Promise((ok) => setTimeout(ok, 2000 * 2 ** i + Math.random() * 1000));
+    }
+  }
   const STABLE = new Set(['ranked', 'approved', 'loved']);
   // local: hay acceso a tu carpeta de osu! (serve.js o la app de escritorio). desktop: es la app de escritorio,
   // que usa la base publicada y los servidores publicados para lo que no está en tu PC.
@@ -107,7 +119,7 @@
 
   async function getBeatmap(md5) {
     if (state.beatmaps.has(md5)) return state.beatmaps.get(md5);
-    const r = await fetch(apiUrl(`beatmap/${md5}`));
+    const r = await fetchOsu(`beatmap/${md5}`);
     const j = await r.json();
     if (!r.ok) throw new Error(err(j.error) || t('No encontré el mapa'));
     state.beatmaps.set(md5, j);
@@ -1421,7 +1433,7 @@
     out.innerHTML = `<div class="skelhero"></div>${skeletonCards(4)}`; // fantasma mientras carga
     status.textContent = t('Buscando a {x}…', { x: name });
     try {
-      const r = await fetch(apiUrl(`user/${encodeURIComponent(name)}`));
+      const r = await fetchOsu(`user/${encodeURIComponent(name)}`, (n) => { status.textContent = t('osu! está ocupado, reintentando… ({n} de 3)', { n }); });
       const data = await r.json();
       if (!r.ok) throw new Error(err(data.error));
       localStorage.setItem('osu-coach-user', data.user.username);
@@ -1438,12 +1450,12 @@
           status.textContent = t('Preparando mapas de tu top que no están en la base ({i} de {n})…', { i: ++doneN, n: missing.length });
           let info = null;
           if (state.local && !state.desktop) {
-            const j = await (await fetch(apiUrl(`mapinfo/${s.beatmapId}`))).json();
+            const j = await (await fetchOsu(`mapinfo/${s.beatmapId}`)).json();
             if (!j.error) info = j;
           } else {
             // publicado: el Worker solo trae el .osu; la huella y el pp se calculan acá en el navegador
             try {
-              const { osu } = await (await fetch(apiUrl(`osu/${s.beatmapId}`))).json();
+              const { osu } = await (await fetchOsu(`osu/${s.beatmapId}`)).json();
               info = L.mapInfoFromOsu(osu, { md5: s.md5, beatmapId: s.beatmapId, setId: s.setId, stars: s.stars });
             } catch { /* mapa raro: lo salteamos */ }
             await tick();

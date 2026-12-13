@@ -1,7 +1,9 @@
 // Actualización automática de la base publicada (la corre GitHub Actions: .github/workflows/update-maps.yml).
 // No necesita cache/: parte de la base que ya está publicada en la página y le suma solo lo nuevo.
 //   1) Baja data/maps.json y los archivos de la página publicada (así no pisa el código con uno viejo).
-//   2) Pregunta a la API de osu!: ranked recientes, loved, qualified y pending (4.5★–8★).
+//   2) Pregunta a la API de osu!: ranked recientes, loved, qualified y pending (de 3.5★ para arriba).
+//      Si el rango de estrellas cambió (ej. antes era 4.5★–8★), recorre los ranked de todos los años en las partes
+//      nuevas del rango y los va sumando de a --max-new por corrida, hasta completarlos.
 //   3) Baja los .osu nuevos o cambiados (qualified/pending editados), calcula huella y pp.
 //      Saca los qualified/pending que se fueron a graveyard y actualiza el estado de los que cambiaron.
 //   4) Deja todo en dist/ listo para `npx wrangler deploy`. Si no cambió nada, avisa (changed=false).
@@ -9,7 +11,7 @@
 //   3b) Pide los tags de osu! (votados por jugadores) de a poco: primero los sets que nunca se pidieron,
 //      después los que hace más de 30 días que no se actualizan (--max-tags pedidos por corrida).
 //
-// Uso: node tools/update-maps.js <url de la página> [--max-new 2500] [--max-tags 1500] [--min 4.5] [--max 8] [--out dist]
+// Uso: node tools/update-maps.js <url de la página> [--max-new 2500] [--max-tags 1500] [--min 3.5] [--max 99] [--out dist]
 // Necesita OSU_CLIENT_ID y OSU_CLIENT_SECRET (variables de entorno o .env).
 import { writeFile, mkdir, rm, appendFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
@@ -23,7 +25,7 @@ import { toRow, makeData, FIELDS, SITE_FILES, HEADERS } from './map-rows.js';
 const argv = process.argv.slice(2);
 const site = (argv.find((a) => /^https?:/.test(a)) || 'https://osu-coach.osucoach.workers.dev').replace(/\/$/, '');
 const opt = (k, d) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
-const MIN = Number(opt('min', 4.5)), MAX = Number(opt('max', 8)), MAX_NEW = Number(opt('max-new', 2500)), MAX_TAGS = Number(opt('max-tags', 1500));
+const MIN = Number(opt('min', 3.5)), MAX = Number(opt('max', 99)), MAX_NEW = Number(opt('max-new', 2500)), MAX_TAGS = Number(opt('max-tags', 1500));
 const dist = pathToFileURL(resolve(opt('out', 'dist')) + '/');
 const VOLATILE = new Set(['qualified', 'pending', 'wip']);
 const t0 = Date.now();
@@ -72,6 +74,18 @@ const q = `stars>=${MIN} stars<=${MAX}`;
 // ranked: desde una semana antes de la última actualización (margen por si una corrida falló)
 console.log(`ranked recientes: ${await search('ranked', q, Math.min(lastGen, Date.now()) - 7 * 864e5)} páginas`);
 for (const s of ['loved', 'qualified', 'pending']) console.log(`${s}: ${await search(s, q)} páginas`);
+// Rango nuevo: los ranked viejos de las partes del rango que la base todavía no tiene completas (año por año:
+// la búsqueda de osu! corta en 10.000 resultados).
+const RANGE = `${MIN}-${MAX}`;
+const [pMin, pMax] = (pub.range ?? '4.5-8').split('-').map(Number);
+if (pub.range !== RANGE) {
+  const bands = [];
+  if (MIN < pMin) bands.push(`stars>=${MIN} stars<${pMin}`);
+  if (MAX > pMax) bands.push(`stars>${pMax} stars<=${MAX}`);
+  let pages = 0;
+  for (const band of bands) for (let y = 2007; y <= new Date().getFullYear(); y++) pages += await search('ranked', `${band} ranked=${y}`);
+  console.log(`Rango nuevo ${RANGE} (antes ${pub.range ?? '4.5-8'}): ${pages} páginas de ranked viejos.`);
+}
 
 // ---------- 3) comparar y calcular lo nuevo ----------
 let removed = 0, updated = 0;
@@ -164,7 +178,8 @@ if (changed) {
   for (const f of files) await writeFile(new URL(f, dist), await get(f));
   await writeFile(new URL('files.json', dist), JSON.stringify(files));
   await writeFile(new URL('_headers', dist), HEADERS);
-  const text = JSON.stringify(makeData([...rows.values()], tagNames));
+  // el rango queda marcado como completo recién cuando no falta bajar nada
+  const text = JSON.stringify(makeData([...rows.values()], tagNames, todo.length - batch.length === 0 && fails === 0 ? RANGE : pub.range ?? '4.5-8'));
   await writeFile(new URL('data/maps.json', dist), text);
   console.log(`dist/ listo · maps.json ${(text.length / 1e6).toFixed(1)} MB`);
 }

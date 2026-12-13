@@ -81,7 +81,7 @@ Options: `--mine` (only maps you have), `--n 5` (maps per section), `--dir` (rep
 ### Ranked map database
 
 Needs a `.env` with `OSU_CLIENT_ID` and `OSU_CLIENT_SECRET` (a free osu! OAuth app).
-`node tools/fetch-ranked.js` downloads osu!standard maps from 4.5★ to 8★ (most played first) at ~1 per second;
+`node tools/fetch-ranked.js` downloads osu!standard maps from 3.5★ up (no upper limit) (most played first) at ~1 per second;
 you can stop it and resume later.
 
 ### Local web app

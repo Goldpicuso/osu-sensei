@@ -22,7 +22,9 @@ export function toRow(m, p, stars) {
 }
 
 // tagNames: { id: [nombre, descripción] } de los tags de osu! (solo los de osu!standard o de todos los modos).
-export const makeData = (rows, tagNames = null) => ({ version: 1, generated: new Date().toISOString(), fields: FIELDS, style: STYLE, ...(tagNames && { tagNames }), maps: rows });
+// range: rango de estrellas que ya está completo en la base ("3.5-99"); si cambia, la actualización automática
+// recorre todos los años para sumar los ranked viejos que faltan.
+export const makeData = (rows, tagNames = null, range = null) => ({ version: 1, generated: new Date().toISOString(), fields: FIELDS, style: STYLE, ...(range && { range }), ...(tagNames && { tagNames }), maps: rows });
 
 // Archivos de la página (además de config.js, _headers y data/). La actualización automática los
 // vuelve a bajar de la página publicada para no pisar el código con una versión vieja.

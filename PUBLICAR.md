@@ -37,7 +37,7 @@ con los mapas votados con su tag (75%+ = coinciden). Sirve para ajustar los peso
 
 ## La base de mapas
 
-Tiene los mapas de osu!standard de 4.5★ a 8★ en cuatro estados: **ranked** (incluye approved), **loved**,
+Tiene los mapas de osu!standard de 3.5★ para arriba (sin tope) en cuatro estados: **ranked** (incluye approved), **loved**,
 **qualified** y **pending** (cada mapa guarda su `status`; la página muestra RANKED año / ✦ NUEVO / LOVED ♥ /
 QUALIFIED / PENDING y en "Mapas parecidos" hay un filtro de estado, por defecto ranked + loved).
 Los qualified/pending pueden cambiar: si su `.osu` cambia (otro md5) se vuelve a bajar, y si se van a

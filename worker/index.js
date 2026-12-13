@@ -14,15 +14,28 @@
 const BASE = 'https://osu.ppy.sh';
 const UA = 'osu-coach (herramienta de práctica; https://github.com/)';
 
+// osu! a veces contesta 429 (demasiados pedidos) a las IPs de Cloudflare, que se comparten con otros:
+// se reintenta un par de veces, esperando un poco, antes de dar el error.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function retry429(go) {
+  let r;
+  for (let i = 0; i < 3; i++) {
+    r = await go();
+    if (r.status !== 429 && r.status < 500) return r;
+    await wait(400 * (i + 1) + Math.random() * 400);
+  }
+  return r;
+}
+
 let token = null, tokenExp = 0; // vive mientras la instancia del worker esté caliente
 
 async function getToken(env) {
   if (token && Date.now() < tokenExp - 60000) return token;
-  const r = await fetch(`${BASE}/oauth/token`, {
+  const r = await retry429(() => fetch(`${BASE}/oauth/token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': UA },
     body: JSON.stringify({ client_id: Number(env.OSU_CLIENT_ID), client_secret: env.OSU_CLIENT_SECRET, grant_type: 'client_credentials', scope: 'public' }),
-  });
+  }));
   if (!r.ok) throw new Error(`token ${r.status}: ${(await r.text()).slice(0, 120)}`);
   const j = await r.json();
   token = j.access_token; tokenExp = Date.now() + j.expires_in * 1000;
@@ -32,7 +45,8 @@ async function getToken(env) {
 async function api(env, path, params = {}) {
   const url = new URL(`/api/v2/${path}`, BASE);
   for (const [k, v] of Object.entries(params)) if (v != null) url.searchParams.set(k, v);
-  const r = await fetch(url, { headers: { Authorization: `Bearer ${await getToken(env)}`, Accept: 'application/json', 'User-Agent': UA } });
+  const auth = `Bearer ${await getToken(env)}`;
+  const r = await retry429(() => fetch(url, { headers: { Authorization: auth, Accept: 'application/json', 'User-Agent': UA } }));
   if (!r.ok) { const e = new Error(`API ${r.status}`); e.status = r.status; throw e; }
   return r.json();
 }

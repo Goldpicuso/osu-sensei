@@ -16,6 +16,7 @@ export const FOCUS = {
   'wide-angles':  { label: 'Saltos en línea', traits: { bigJumps: 1, steadyRhythm: 0.8, jumpSpacing: 0.6, wideAngles: 0.3 }, bpm: 0.95, stars: -0.2 },
   'mid-angles':   { label: 'Cambios de dirección', traits: { jumps: 1, rhythm: 0.3 }, bpm: 0.95, stars: -0.2 },
   overaim:        { label: 'Control del cursor (overaim)', traits: { jumps: 1, sharpAngles: 0.4 }, bpm: 0.9, stars: -0.4 },
+  'aim-control':  { label: 'Control del cursor', traits: { jumps: 1, sharpAngles: 0.4, jumpSpacing: 0.3 }, bpm: 0.9, stars: -0.4 },
   underaim:       { label: 'Llegar a los saltos (underaim)', traits: { bigJumps: 0.8, jumpSpacing: 1 }, bpm: 0.9, stars: -0.4 },
   sliders:        { label: 'Sliders', traits: { sliders: 1, svVariety: 1 }, bpm: 1, stars: -0.3 },
   'aim-misses':   { label: 'Precisión de aim', traits: { jumps: 1, bigJumps: 0.5 }, bpm: 0.95, stars: -0.4 },
@@ -51,6 +52,7 @@ export const FOCUS_TAGS = {
   'wide-angles': { 'jumps/linear': 1, 'jumps/wide': 0.4 },
   'mid-angles': { 'jumps/triangles': 0.7, 'jumps/squares': 0.7, 'jumps/freeform': 0.7, 'tech/aim control': 0.5 },
   overaim: { 'tech/aim control': 1 },
+  'aim-control': { 'tech/aim control': 1 },
   sliders: { 'tech/slider tech': 1, 'sliders/complex slidershapes': 0.6, 'sliders/complex sv': 0.6 },
   'rhythm-misses': { 'tech/finger control': 0.6, 'meta/variable timing': 0.5 },
   // "AR alto" no tiene un tag de la comunidad: lo que votan como lectura (incluido "visually dense") suele ser AR bajo.

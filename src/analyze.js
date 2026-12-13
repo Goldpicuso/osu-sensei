@@ -18,7 +18,7 @@ function readFrames(frames, flipY) {
     const k1 = (b & 5) !== 0, k2 = (b & 10) !== 0; // M1/K1 y M2/K2
     const py = flipY ? 384 - f.position.y : f.position.y;
     t.push(f.startTime); x.push(f.position.x); y.push(py); held.push(k1 || k2);
-    if ((k1 && !prev1) || (k2 && !prev2)) presses.push({ time: f.startTime, x: f.position.x, y: py });
+    if ((k1 && !prev1) || (k2 && !prev2)) presses.push({ time: f.startTime, x: f.position.x, y: py, key: k1 && !prev1 ? (k2 && !prev2 ? 0 : 1) : 2 });
     prev1 = k1; prev2 = k2;
   }
   return { t, x, y, held, presses };
@@ -300,6 +300,71 @@ export function analyze(score, beatmap, replayInfo = {}) {
     along.push(((p.x - o.pos.x) * o.dir.x + (p.y - o.pos.y) * o.dir.y) / o.radius);
   }
 
+  // Cómo se mueve el cursor en los saltos (desde el objeto anterior hasta el golpe):
+  //  - curve: cuánto se aleja el camino de la línea recta (desvío máximo / largo del salto). 0 = recto.
+  //  - side: error de costado al golpear (perpendicular al salto), en radios.
+  //  - overshoot: se pasó del círculo antes de golpear y tuvo que volver (corrección).
+  const jumpMoves = [];
+  for (const o of objs) {
+    const hit = o.press || o.attempt;
+    if (!o.dir || !hit || (o.kind !== 'salto' && o.kind !== 'salto grande')) continue;
+    const prev = objs[o.index - 1];
+    if (!prev) continue;
+    const t0m = prev.press && !prev.isSlider ? prev.press.time : prev.endTime;
+    const a = cursorAt(fr, t0m), b = hit;
+    const L = dist(a, b);
+    if (L < o.radius * 2 || hit.time - t0m < 30) continue;
+    const cx = (b.x - a.x) / L, cy = (b.y - a.y) / L;
+    let maxPerp = 0, maxAlong = -Infinity;
+    for (let i = frameIndexAt(fr, t0m) + 1; i < fr.t.length && fr.t[i] < hit.time; i++) {
+      const dx = fr.x[i] - a.x, dy = fr.y[i] - a.y;
+      maxPerp = Math.max(maxPerp, Math.abs(dx * cy - dy * cx));
+      maxAlong = Math.max(maxAlong, ((fr.x[i] - o.pos.x) * o.dir.x + (fr.y[i] - o.pos.y) * o.dir.y) / o.radius);
+    }
+    const hitAlong = ((b.x - o.pos.x) * o.dir.x + (b.y - o.pos.y) * o.dir.y) / o.radius;
+    jumpMoves.push({
+      curve: maxPerp / L,
+      side: Math.abs((b.x - o.pos.x) * o.dir.y - (b.y - o.pos.y) * o.dir.x) / o.radius,
+      along: Math.abs(hitAlong),
+      maxAlong, hitAlong,
+      overshoot: maxAlong > 0.5 && maxAlong - hitAlong > 0.4,
+      result: o.result,
+    });
+  }
+  const median = (a) => { if (!a.length) return 0; const v = [...a].sort((x, y) => x - y); return v[v.length >> 1]; };
+  const aimMove = {
+    n: jumpMoves.length,
+    curve: median(jumpMoves.map((m) => m.curve)),
+    side: mean(jumpMoves.map((m) => m.side)), along: mean(jumpMoves.map((m) => m.along)),
+    overshoot: jumpMoves.length ? jumpMoves.filter((m) => m.overshoot).length / jumpMoves.length : 0,
+    overN: jumpMoves.filter((m) => m.overshoot).length, curvyN: jumpMoves.filter((m) => m.curve >= 0.2).length,
+    curvy: jumpMoves.length ? jumpMoves.filter((m) => m.curve >= 0.2).length / jumpMoves.length : 0,
+    // errores (100/50) en saltos curvos contra rectos, y en saltos con corrección contra sin
+    curvyBad: groupStats(jumpMoves.filter((m) => m.curve >= 0.2)).badRate, straightBad: groupStats(jumpMoves.filter((m) => m.curve < 0.2)).badRate,
+    overBad: groupStats(jumpMoves.filter((m) => m.overshoot)).badRate, cleanBad: groupStats(jumpMoves.filter((m) => !m.overshoot)).badRate,
+  };
+
+  // Streams: golpes de más (mashing) y cómo le va a cada dedo (tecla 1 y tecla 2) cuando alternás.
+  const runs = [];
+  for (const o of objs) if (o.stream) { if (o.stream.pos === 0) runs.push([]); runs.at(-1)?.push(o); }
+  let streamNotes = 0, streamPresses = 0;
+  const keyErr = { 1: [], 2: [] };
+  let pi = 0;
+  const usedAll = new Set(objs.map((o) => o.press).filter(Boolean));
+  for (const run of runs) {
+    const from = run[0].time - windows.w50, to = run[run.length - 1].time + windows.w50;
+    while (pi < fr.presses.length && fr.presses[pi].time < from) pi++;
+    for (let k = pi; k < fr.presses.length && fr.presses[k].time <= to; k++) {
+      const pr = fr.presses[k];
+      if (pr.time >= run[0].time - windows.w50 / 2 && pr.time <= run[run.length - 1].time + windows.w50 / 2 && !usedAll.has(pr)) streamPresses++;
+    }
+    streamNotes += run.length;
+    for (const o of run) if (o.press?.key && o.hitError !== undefined) keyErr[o.press.key].push(o.hitError);
+  }
+  const keyStat = (e) => ({ n: e.length, mean: mean(e), ur: std(e) * 10 / rate });
+  const fingers = { k1: keyStat(keyErr[1]), k2: keyStat(keyErr[2]) };
+  const tapping = { streamNotes, extraPresses: streamPresses, extra: streamNotes ? streamPresses / streamNotes : 0, fingers };
+
   const byKind = {};
   for (const k of ['salto grande', 'salto', 'burst', 'stream largo', 'otro']) byKind[k] = groupStats(objs.filter((o) => o.kind === k), true);
 
@@ -423,7 +488,8 @@ export function analyze(score, beatmap, replayInfo = {}) {
       early: mehTimed.filter((o) => o.hitError < 0).length, late: mehTimed.filter((o) => o.hitError > 0).length,
       notesByKind: Object.fromEntries(Object.entries(byKind).map(([k, g]) => [k, g.n])),
     },
-    aim: { jumpSamples: along.length, overaim: mean(along) },
+    aim: { jumpSamples: along.length, overaim: mean(along), move: aimMove },
+    tapping,
     byKind, byAngle, streamHalf, quarters, missKinds, nerves,
     // Línea de tiempo compacta (para gráficos en la interfaz)
     objects: objs.map((o) => ({
@@ -490,6 +556,48 @@ function findings(r) {
       [over ? 'En promedio golpeás {p}% de un radio más allá del centro, en la dirección del salto.' : 'En promedio golpeás {p}% de un radio antes del centro, en la dirección del salto.', { p: Math.abs(r.aim.overaim * 100).toFixed(0) }],
       over ? 'Probá bajar un poco la sensibilidad o concentrate en frenar el cursor en el círculo.'
         : 'Probá subir un poco la sensibilidad o mover el cursor con más decisión.');
+  }
+
+  // Cómo se mueve el cursor en los saltos
+  const mv = r.aim.move;
+  if (mv && mv.n >= 30) {
+    if (mv.curvyN >= 5 && mv.curvy >= 0.03 && mv.curvyBad >= Math.max(10, mv.straightBad * 2)) {
+      add('aim-control', mv.curvyBad >= mv.straightBad * 4 ? 'media' : 'baja', 'Tu aim hace curvas en algunos saltos',
+        ['En {p}% de tus saltos el cursor hace una curva en vez de ir derecho al círculo, y en esos tenés {a}% de errores contra {b}% en los rectos.', { p: Math.round(mv.curvy * 100), a: mv.curvyBad, b: mv.straightBad }],
+        'Pensá en ir en línea recta de una nota a la otra. Practicá saltos a un BPM más bajo mirando el camino del cursor, no solo el círculo.');
+    }
+    if (mv.side >= 0.27 && mv.side >= mv.along) {
+      add('aim-control', 'baja', 'Le errás de costado en los saltos',
+        ['Al tocar quedás corrido hacia un costado del salto ({s}% de un radio en promedio), tanto o más que adelante o atrás ({a}%). Suele pasar cuando el cursor va en curva o la muñeca gira.', { s: Math.round(mv.side * 100), a: Math.round(mv.along * 100) }],
+        'Fijate que la mano vaya derecho hacia el círculo. Una posición de muñeca más firme ayuda.');
+    }
+    if (mv.overN >= 5 && mv.overshoot >= 0.04 && mv.overBad >= Math.max(10, mv.cleanBad * 2)) {
+      add('aim-control', 'baja', 'Te pasás y volvés en los saltos',
+        ['En {p}% de tus saltos el cursor se pasa del círculo y tiene que volver antes de tocar. En esos tenés {a}% de errores contra {b}% en el resto.', { p: Math.round(mv.overshoot * 100), a: mv.overBad, b: mv.cleanBad }],
+        'Es frenar tarde: probá bajar un poco la sensibilidad o practicá saltos pensando en frenar justo en el círculo.');
+    }
+  }
+
+  // Streams: golpes de más (mashing) y diferencia entre las dos teclas
+  const tp = r.tapping;
+  if (tp && tp.streamNotes >= 50 && tp.extraPresses >= 8 && tp.extra >= 0.1) {
+    add('streams', tp.extra >= 0.2 ? 'media' : 'baja', 'Apretás de más en los streams (mashing)',
+      ['En los streams hiciste {n} golpes que no fueron a ninguna nota ({p}% de las notas de stream): estás aporreando las teclas en vez de seguir el ritmo.', { n: tp.extraPresses, p: Math.round(tp.extra * 100) }],
+      'Bajá el BPM hasta poder tocar cada nota una sola vez y parejo. Después subí de a poco.');
+  }
+  const k1 = tp?.fingers.k1, k2 = tp?.fingers.k2;
+  if (k1 && k1.n >= 60 && k2.n >= 60) {
+    const late = k1.mean > k2.mean ? [1, k1, k2] : [2, k2, k1];
+    const loose = k1.ur > k2.ur ? [1, k1, k2] : [2, k2, k1];
+    if (late[1].mean - late[2].mean >= 8) {
+      add('alt', 'baja', ['Con la tecla {k} tocás más tarde en los streams', { k: late[0] }],
+        ['En los streams, con la tecla {k} tocás {ms} ms más tarde que con la otra ({a} ms contra {b} ms).', { k: late[0], ms: (late[1].mean - late[2].mean).toFixed(1), a: late[1].mean.toFixed(1), b: late[2].mean.toFixed(1) }],
+        'Un dedo va más lento que el otro: practicá alternar despacio prestándole atención a ese dedo.');
+    } else if (loose[1].ur >= loose[2].ur * 1.3) {
+      add('alt', 'baja', ['Con la tecla {k} sos más irregular en los streams', { k: loose[0] }],
+        ['En los streams, con la tecla {k} tu UR es {a} y con la otra {b}.', { k: loose[0], a: Math.round(loose[1].ur), b: Math.round(loose[2].ur) }],
+        'Un dedo es menos parejo que el otro: practicá alternar despacio prestándole atención a ese dedo.');
+    }
   }
 
   const sh = r.streamHalf;

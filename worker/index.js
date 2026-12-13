@@ -54,8 +54,11 @@ async function api(env, path, params = {}) {
 async function osuFile(id) {
   // Caché de Cloudflare: el mismo .osu no se vuelve a pedir a osu! por un día.
   const r = await fetch(`${BASE}/osu/${id}`, { headers: { 'User-Agent': UA }, cf: { cacheTtl: 86400, cacheEverything: true } });
-  if (!r.ok) throw new Error(`osu ${r.status}`);
-  return r.text();
+  if (r.ok) return r.text();
+  // osu! a veces frena a los servidores de Cloudflare (429): probamos el espejo antes de dar el error
+  const m = await fetch(`https://osu.direct/api/osu/${id}`, { headers: { 'User-Agent': UA }, cf: { cacheTtl: 86400, cacheEverything: true } }).catch(() => null);
+  if (m?.ok) { const text = await m.text(); if (text.startsWith('osu file format')) return text; }
+  throw new Error(`osu ${r.status}`);
 }
 
 const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' };

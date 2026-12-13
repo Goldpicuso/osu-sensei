@@ -1448,8 +1448,8 @@
         const s = queue.shift();
         {
           status.textContent = t('Preparando mapas de tu top que no están en la base ({i} de {n})…', { i: ++doneN, n: missing.length });
-          let info = null;
-          if (state.local && !state.desktop) {
+          let info = miGet(s);
+          if (info) { /* ya calculado otra vez */ } else if (state.local && !state.desktop) {
             const j = await (await fetchOsu(`mapinfo/${s.beatmapId}`)).json();
             if (!j.error) info = j;
           } else {
@@ -1457,6 +1457,7 @@
             try {
               const { osu } = await (await fetchOsu(`osu/${s.beatmapId}`)).json();
               info = L.mapInfoFromOsu(osu, { md5: s.md5, beatmapId: s.beatmapId, setId: s.setId, stars: s.stars });
+              if (info) miLoad()[s.beatmapId] = { ...info, _at: Date.now() };
             } catch { /* mapa raro: lo salteamos */ }
             await tick();
           }
@@ -1464,6 +1465,7 @@
         }
         bar.style.width = `${10 + (doneN / Math.max(1, missing.length)) * 85}%`;
       } }));
+      if (missing.length) miSave();
       bar.style.width = '100%';
       status.textContent = '';
       setTimeout(() => (prog.hidden = true), 400);
@@ -1474,6 +1476,18 @@
       status.textContent = '';
       out.innerHTML = `<div class="error">${esc(e.message)}</div>`;
     }
+  }
+
+  // Mapas del top que no están en la base (fuera de 4.5★-8★, por ejemplo): la huella y el pp se calculan una vez
+  // y quedan guardados en el navegador, así la próxima vez el perfil carga al toque.
+  const MI_KEY = 'osu-coach-mapinfo-v1';
+  let miCache = null;
+  const miLoad = () => (miCache ??= (() => { try { return JSON.parse(localStorage.getItem(MI_KEY) || '{}'); } catch { return {}; } })());
+  const miGet = (s) => { const e = miLoad()[s.beatmapId]; return e && e.md5 === s.md5 ? e : null; };
+  function miSave() {
+    const c = miLoad(), ids = Object.keys(c);
+    if (ids.length > 500) ids.sort((a, b) => (c[a]._at ?? 0) - (c[b]._at ?? 0)).slice(0, ids.length - 500).forEach((id) => delete c[id]);
+    try { localStorage.setItem(MI_KEY, JSON.stringify(c)); } catch { /* sin lugar: no pasa nada, se recalcula */ }
   }
 
   // ---------- estilo según la comunidad (tags de osu! votados por jugadores) ----------

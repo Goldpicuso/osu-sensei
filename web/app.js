@@ -1081,6 +1081,7 @@
     const acc = A.reduce((s, a) => s + a.score.accuracy, 0) / A.length;
     const ur = median(A.map((a) => a.timing.unstableRate));
     const maxW = Math.max(...weak.map((w) => w.count), 1);
+    const byTag = tagPerformance(A, db);
 
     $('#c-result').innerHTML = `
     <section class="profile">
@@ -1103,18 +1104,19 @@
             <div class="n">${w.count} / ${A.length}</div></div>`).join('') : `<div class="empty">${t('No aparecen problemas repetidos. ¡Bien ahí!')}</div>`}
       </div>
     </section>
+    ${byTag ? `<section><div class="panel">${tagPerfHtml(byTag)}</div></section>` : ''}
     ${recSections(sections, t('Qué practicar'), t('para lo que más se repite en tus partidas'))}
     <section>
       <h2>${t('Replays analizados')} <small>${t('clic para abrirlo')}</small></h2>
       <div class="panel" style="padding:8px 12px">
-        <table class="rtab"><thead><tr><th>${t('Mapa')}</th><th>Mods</th><th>★</th><th>${t('Precisión')}</th><th>Misses</th><th>${t('Lo principal')}</th></tr></thead><tbody>
+        <table class="rtab" id="cReplays"><thead><tr><th>${t('Mapa')}</th><th>Mods</th><th>★</th><th>${t('Precisión')}</th><th>Misses</th><th>${t('Lo principal')}</th></tr></thead><tbody>
         ${list.map((r) => `<tr class="go" data-name="${esc(r.name)}"><td class="ttl">${esc(r.a.map.title)}</td><td>${esc(r.a.map.mods)}</td><td>${f2(r.a.map.stars)}</td>
           <td>${(r.a.score.accuracy * 100).toFixed(2)}%</td><td style="color:${r.a.score.misses ? 'var(--miss)' : 'var(--ok)'}">${r.a.score.misses}</td>
           <td class="muted">${esc(r.a.findings[0] ? tr(r.a.findings[0].tr?.title ?? r.a.findings[0].title) : '—')}</td></tr>`).join('')}
         </tbody></table>
       </div>
     </section>`;
-    $('.rtab').onclick = (e) => {
+    $('#cReplays').onclick = (e) => {
       const tr = e.target.closest('tr.go'); if (!tr) return;
       const bytes = state.replays.get(tr.dataset.name);
       if (bytes) openReplay(bytes, tr.dataset.name);
@@ -1507,6 +1509,54 @@
           <div title="${t('mapa ranked promedio')}" style="position:absolute;left:${(c.base / max) * 100}%;top:-3px;width:2px;height:16px;background:var(--dim)"></div></div>
         <div class="n">${Math.round(c.mine * 100)}%</div></div>`).join('')}
       <p class="muted" style="font-size:13px;margin:6px 0 0">${comm.gaps.length ? t('Casi no tenés mapas de {x} en tu top: abajo hay mapas para practicarlo.', { x: comm.gaps.map((c) => t(c.label).toLowerCase()).join(t(' y ')) }) : t('Tu top está bastante repartido.')} ${t('(la línea gris es un mapa ranked promedio)')}</p>`;
+  }
+
+  // Cómo te va según el tipo de mapa (tags de la comunidad): precisión y notas con error de tus replays,
+  // cada replay pesa según cuánto de cada categoría le votaron a su mapa.
+  function tagPerformance(A, db) {
+    const names = db.tagNames ?? {};
+    const rows = A.map((a) => {
+      let n = 0, bad = 0;
+      for (const g of Object.values(a.byKind)) { n += g.n; bad += g.miss + g.meh; }
+      return { a, n, bad, sh: commShares(db.byMd5.get(a.md5), names) };
+    });
+    const tagged = rows.filter((r) => r.sh);
+    if (tagged.length < 5) return null;
+    const sum = (list, f) => list.reduce((x, r) => x + f(r), 0);
+    const all = { acc: sum(rows, (r) => r.a.score.accuracy) / rows.length, bad: sum(rows, (r) => r.bad) / Math.max(1, sum(rows, (r) => r.n)) };
+    const cats = COMM.map((c, i) => {
+      const w = (r) => r.sh?.[i] ?? 0, W = sum(tagged, w);
+      const plays = tagged.filter((r) => w(r) >= 0.25).length;
+      if (W < 1.5 || plays < 3) return null;
+      const acc = sum(tagged, (r) => w(r) * r.a.score.accuracy) / W;
+      const bad = sum(tagged, (r) => w(r) * r.bad) / Math.max(1, sum(tagged, (r) => w(r) * r.n));
+      return { ...c, plays, acc, bad, stars: sum(tagged, (r) => w(r) * r.a.map.stars) / W, dAcc: acc - all.acc };
+    }).filter(Boolean);
+    if (!cats.length) return null;
+    const worst = cats.filter((c) => c.plays >= 5).filter((c) => c.dAcc <= -0.008 || c.bad >= all.bad * 1.3).sort((x, y) => x.dAcc - y.dAcc)[0];
+    const midStars = median(cats.map((c) => c.stars));
+    const best = cats.filter((c) => c !== worst && c.plays >= 5 && c.dAcc >= 0.008 && c.stars >= midStars - 0.2).sort((x, y) => y.dAcc - x.dAcc)[0];
+    return { cats, all, worst, best, midStars, count: tagged.length, total: rows.length };
+  }
+  function tagPerfHtml(p) {
+    const pc = (v) => (v * 100).toFixed(1);
+    const row = (c) => {
+      const d = c.dAcc * 100, col = d <= -0.8 ? 'var(--miss)' : d >= 0.8 ? 'var(--ok)' : 'var(--dim)';
+      return `<tr><td style="color:${c.color};font-weight:800">${t(c.label)}</td><td>${pc(c.acc)}% <span style="color:${col};font-weight:800">${d >= 0 ? '+' : ''}${d.toFixed(1)}</span></td>
+        <td>${pc(c.bad)}%</td><td>★${f1(c.stars)}</td><td class="muted">${c.plays}</td></tr>`;
+    };
+    const msg = [];
+    if (p.worst) {
+      msg.push(t('En mapas de {x} te va peor: {a}% de precisión contra {b}% en general.', { x: t(p.worst.label).toLowerCase(), a: pc(p.worst.acc), b: pc(p.all.acc) }));
+      if (p.worst.stars < p.midStars + 0.2) msg.push(t('Y no es porque sean más difíciles: tienen estrellas parecidas a las demás.'));
+      msg.push(t('En "Por habilidad" podés buscar mapas de eso para practicarlo.'));
+    }
+    if (p.best) msg.push(t('Donde mejor te va: {x}.', { x: t(p.best.label).toLowerCase() }));
+    if (!msg.length) msg.push(t('Te va parecido en todos los tipos de mapa.'));
+    return `<h2>${t('Según el tipo de mapa')} <small>${t('tags votados por los jugadores de osu! en {n} de tus {m} replays', { n: p.count, m: p.total })}</small></h2>
+      <p style="margin:4px 0 10px">${esc(msg.join(' '))}</p>
+      <table class="rtab"><thead><tr><th>${t('Tipo')}</th><th>${t('Precisión')}</th><th>${t('Notas con error')}</th><th>${t('Estrellas')}</th><th>Replays</th></tr></thead>
+      <tbody>${p.cats.map(row).join('')}<tr><td class="muted">${t('En general')}</td><td>${pc(p.all.acc)}%</td><td>${pc(p.all.bad)}%</td><td></td><td class="muted">${p.total}</td></tr></tbody></table>`;
   }
 
   let farmScales = null; // escalas de similitud por base (sin mods / con DT): se calculan una vez

@@ -2585,7 +2585,7 @@ dependencies = [
 
 [[package]]
 name = "osu-coach"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "md-5",
  "serde",

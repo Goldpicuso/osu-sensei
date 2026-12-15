@@ -7,7 +7,8 @@ name: Actualizar base de mapas
 
 on:
   schedule:
-    - cron: '23 */6 * * *' # cada 6 horas
+    # cada 2 horas: GitHub saltea muchas corridas programadas, así entran más. Nunca corren dos a la vez (concurrency).
+    - cron: '23 */2 * * *'
   workflow_dispatch: {}     # botón "Run workflow" para correrlo a mano
 
 permissions:

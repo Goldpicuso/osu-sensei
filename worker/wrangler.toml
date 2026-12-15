@@ -2,6 +2,10 @@ name = "osu-coach-api"
 main = "index.js"
 compatibility_date = "2026-11-01"
 
+# Cada 2 horas le pide a GitHub la actualización de la base de mapas (ver scheduled() en index.js).
+[triggers]
+crons = ["23 */2 * * *"]
+
 # Los secretos NO van acá. Se cargan con:
 #   npx wrangler secret put OSU_CLIENT_ID
 #   npx wrangler secret put OSU_CLIENT_SECRET

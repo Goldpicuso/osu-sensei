@@ -163,4 +163,18 @@ export default {
       return json({ error: `Error hablando con osu! (${e.message}). Probá de nuevo en un rato.` }, 502);
     }
   },
+
+  // Cada 2 horas (Cron Trigger de Cloudflare, ver wrangler.toml): le pide a GitHub que corra "Actualizar base de mapas".
+  // GitHub saltea muchas de sus propias corridas programadas; las de Cloudflare son puntuales. Si ya hay una corriendo,
+  // GitHub deja esta en espera (el workflow nunca corre dos a la vez).
+  // Secreto: GH_DISPATCH_TOKEN (token de GitHub con permiso solo de Actions en este repo).
+  async scheduled(event, env) {
+    if (!env.GH_DISPATCH_TOKEN) { console.log('sin GH_DISPATCH_TOKEN: no se pide la actualización'); return; }
+    const r = await fetch('https://api.github.com/repos/Goldpicuso/osu-sensei/actions/workflows/update-maps.yml/dispatches', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.GH_DISPATCH_TOKEN}`, Accept: 'application/vnd.github+json', 'User-Agent': UA, 'X-GitHub-Api-Version': '2022-11-28' },
+      body: JSON.stringify({ ref: 'main' }),
+    });
+    console.log('actualización de mapas pedida a GitHub:', r.status);
+  },
 };

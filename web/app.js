@@ -13,6 +13,15 @@
   // Las conclusiones del análisis traen [plantilla, valores]; las palabras sueltas (tipo de patrón, ángulo) también se traducen.
   const tr = (x) => (Array.isArray(x) ? t(x[0], Object.fromEntries(Object.entries(x[1]).map(([k, v]) => [k, typeof v === 'string' && /[a-z]/i.test(v) ? t(v) : v]))) : t(x ?? ''));
   const f1 = (n) => (n ?? 0).toFixed(1), f2 = (n) => (n ?? 0).toFixed(2);
+  // Plural ruso para contar plays: 1 плей, 2 плея, 5 плеев.
+  const ruPlural = (n, one, few, many) => {
+    const a = Math.abs(n) % 100, b = a % 10;
+    if (a > 10 && a < 20) return many;
+    if (b > 1 && b < 5) return few;
+    if (b === 1) return one;
+    return many;
+  };
+  const playsLabel = (n) => (window.I18N.lang === 'ru' ? `${n} ${ruPlural(n, 'плей', 'плея', 'плеев')}` : `${n} plays`);
   const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.round(s) % 60).padStart(2, '0')}`;
   const cover = (set, kind = 'cover') => (set ? `https://assets.ppy.sh/beatmaps/${set}/covers/${kind}.jpg` : '');
   // Descargas desde un espejo (osu.direct): no hace falta iniciar sesión en osu! y tiene también qualified/pending.
@@ -455,7 +464,7 @@
     if (st === 'qualified') return `<span class="tag qualified" title="${d ? t('Qualified el {d}: se rankea en unos días si nadie lo objeta', { d }) : t('Qualified: se rankea en unos días si nadie lo objeta')}">QUALIFIED</span>`;
     if (st === 'pending' || st === 'wip') return `<span class="tag pending" title="${t('Pending: todavía no está rankeado y puede cambiar')}">PENDING</span>`;
     if (isNew(m)) return `<span class="tag nuevo" title="${t('Rankeado el {d}', { d })}">${t('✦ NUEVO')}</span>`;
-    return year ? `<span class="tag ranked">${st === 'approved' ? 'APPROVED' : 'RANKED'} ${year}</span>` : '';
+    return year ? `<span class="tag ranked">${st === 'approved' ? t('APPROVED') : t('RANKED')} ${year}</span>` : '';
   }
 
   // fb: botones "ya lo jugué / muy difícil / muy fácil" (solo en las recomendaciones)
@@ -550,7 +559,7 @@
             <span style="color:var(--great)">${sc.count300}</span><span style="color:var(--ok)">${sc.count100}</span>
             <span style="color:var(--meh)">${sc.count50}</span><span style="color:var(--miss)">${sc.misses}✕</span>
           </div>
-          <div class="combo">combo ${sc.maxCombo}x / ${sc.fullCombo}x · ${esc(sc.player)}${sc.failedAt != null ? ' · fail' : ''}</div>
+          <div class="combo">${t('combo')} ${sc.maxCombo}x / ${sc.fullCombo}x · ${esc(sc.player)}${sc.failedAt != null ? ` · ${t('fail')}` : ''}</div>
           ${A.pp ? `<div class="pplay" title="${t('pp aproximado (puede diferir un poco del oficial)')}">≈ <b>${A.pp.pp}pp</b>${A.pp.fcPp > A.pp.pp ? t(' · con FC: {x}pp', { x: A.pp.fcPp }) : ''}${A.pp.failed ? t(' · (si lo pasabas)') : ''}</div>` : ''}
         </div>
       </div>
@@ -573,7 +582,7 @@
             <span class="clock" id="clock">0:00</span>
             <div class="seg" id="speeds">${[0.25, 0.5, 0.75, 1].map((s) => `<button class="btn${s === 1 ? ' on' : ''}" data-s="${s}">${s}x</button>`).join('')}</div>
             <div class="skinbox">
-              <button class="btn" id="skinBtn">🎨 Skin: <b id="skinName">${t('por defecto')}</b></button>
+              <button class="btn" id="skinBtn">🎨 ${t('Skin:')} <b id="skinName">${t('por defecto')}</b></button>
               <div class="menu" id="skinMenu">
                 <div class="grp">${t('Tus skins de osu!')}</div>
                 <div class="local" id="skinLocal"><button disabled>${t('Buscando…')}</button></div>
@@ -592,7 +601,7 @@
         </div>
         <div class="errs">
           <h3>${t('Errores')}</h3>
-          <div class="seg" id="efilter"><button class="btn on" data-f="miss">Misses</button><button class="btn" data-f="meh">100 / 50</button><button class="btn" data-f="sb">Sliders</button></div>
+          <div class="seg" id="efilter"><button class="btn on" data-f="miss">${t('Misses')}</button><button class="btn" data-f="meh">100 / 50</button><button class="btn" data-f="sb">${t('Sliders')}</button></div>
           <div class="list" id="elist"></div>
         </div>
       </div>
@@ -604,11 +613,11 @@
         <div id="timeline" class="timeline"></div>
         <div class="legend">
           <span><i style="background:var(--ok)"></i>100</span><span><i style="background:var(--meh)"></i>50</span>
-          <span><i style="background:var(--miss)"></i>miss</span><span><i style="background:var(--break)"></i>${t('slider roto')}</span>
-          <span><i style="background:#ffffff22"></i>streams</span>
+          <span><i style="background:var(--miss)"></i>${t('miss')}</span><span><i style="background:var(--break)"></i>${t('slider roto')}</span>
+          <span><i style="background:#ffffff22"></i>${t('streams')}</span>
         </div>
         <div class="tiles">
-          <div class="tile"><div class="k">Unstable rate</div><div class="v">${f1(A.timing.unstableRate)}</div><div class="s">${t('qué tan parejo tocás')}</div></div>
+          <div class="tile"><div class="k">${t('Unstable rate')}</div><div class="v">${f1(A.timing.unstableRate)}</div><div class="s">${t('qué tan parejo tocás')}</div></div>
           <div class="tile"><div class="k">${t('Error medio')}</div><div class="v">${A.timing.meanError > 0 ? '+' : ''}${f1(A.timing.meanError)} ms</div><div class="s">${A.timing.meanError < 0 ? t('tocás temprano') : t('tocás tarde')}</div></div>
           <div class="tile"><div class="k">${t('Misses de aim')}</div><div class="v">${A.missKinds.aim ?? 0}/${A.simulated.misses}</div><div class="s">${t('cursor fuera del círculo')}</div></div>
           <div class="tile"><div class="k">${t('Sliders rotos')}</div><div class="v">${A.simulated.sliderBreaks}</div><div class="s">${t('tecla o cursor')}</div></div>
@@ -895,7 +904,7 @@
     const entries = objs.filter((o) => o.result !== undefined && (o.result !== 300 || o.sliderBreak)).map((o) => {
       let w, d, f;
       if (o.result === 0) {
-        f = 'miss'; w = `<span style="color:var(--miss)">Miss</span> · ${t(o.kind)}`;
+        f = 'miss'; w = `<span style="color:var(--miss)">${t('Miss')}</span> · ${t(o.kind)}`;
         if (o.missKind === 'aim' && o.hit) d = t('tocaste a tiempo pero {px} px afuera del círculo', { px: Math.max(1, Math.round(Math.hypot(o.hit.x - o.x, o.hit.y - o.y) - R)) });
         else if (o.missKind === 'temprano') d = t('tocaste demasiado temprano');
         else d = t('no tocaste la nota');
@@ -1121,7 +1130,7 @@
     <section>
       <h2>${t('Replays analizados')} <small>${t('clic para abrirlo')}</small></h2>
       <div class="panel" style="padding:8px 12px">
-        <table class="rtab" id="cReplays"><thead><tr><th>${t('Mapa')}</th><th>Mods</th><th>★</th><th>${t('Precisión')}</th><th>Misses</th><th>${t('Lo principal')}</th></tr></thead><tbody>
+        <table class="rtab" id="cReplays"><thead><tr><th>${t('Mapa')}</th><th>${t('Mods')}</th><th>★</th><th>${t('Precisión')}</th><th>${t('Misses')}</th><th>${t('Lo principal')}</th></tr></thead><tbody>
         ${list.map((r) => `<tr class="go" data-name="${esc(r.name)}"><td class="ttl">${esc(r.a.map.title)}</td><td>${esc(r.a.map.mods)}</td><td>${f2(r.a.map.stars)}</td>
           <td>${(r.a.score.accuracy * 100).toFixed(2)}%</td><td style="color:${r.a.score.misses ? 'var(--miss)' : 'var(--ok)'}">${r.a.score.misses}</td>
           <td class="muted">${esc(r.a.findings[0] ? tr(r.a.findings[0].tr?.title ?? r.a.findings[0].title) : '—')}</td></tr>`).join('')}
@@ -1500,6 +1509,8 @@
     { label: 'Precisión', color: '#88dd55', tags: ['skillset/precision'], focus: 'precision' },
     { label: 'Alt', color: '#66ccff', tags: ['skillset/alt'], focus: 'alt' },
   ];
+  // "de saltos" → en inglés "jump": arma "mapas de saltos" / "jump maps"
+  const kindOf = (c) => t('de ' + c.label.toLowerCase());
   const commCat = (name) => COMM.findIndex((c) => c.tags.some((p) => (p.endsWith('/') ? name.startsWith(p) : name === p)));
   // Reparto de un mapa entre las categorías (0-1, suma 1), según los votos de sus tags. null si no tiene.
   function commShares(m, names) {
@@ -1534,7 +1545,7 @@
         <div class="track" style="position:relative;overflow:visible"><div class="fill" style="width:${(c.mine / max) * 100}%;background:${c.color}"></div>
           <div title="${t('mapa ranked promedio')}" style="position:absolute;left:${(c.base / max) * 100}%;top:-3px;width:2px;height:16px;background:var(--dim)"></div></div>
         <div class="n">${Math.round(c.mine * 100)}%</div></div>`).join('')}
-      <p class="muted" style="font-size:13px;margin:6px 0 0">${comm.gaps.length ? t('Casi no tenés mapas de {x} en tu top: abajo hay mapas para practicarlo.', { x: comm.gaps.map((c) => t(c.label).toLowerCase()).join(t(' y ')) }) : t('Tu top está bastante repartido.')} ${t('(la línea gris es un mapa ranked promedio)')}</p>`;
+      <p class="muted" style="font-size:13px;margin:6px 0 0">${comm.gaps.length ? t('Casi no tenés mapas {x} en tu top: abajo hay mapas para practicarlo.', { x: comm.gaps.map(kindOf).join(t(' y ')) }) : t('Tu top está bastante repartido.')} ${t('(la línea gris es un mapa ranked promedio)')}</p>`;
   }
 
   // Cómo te va según el tipo de mapa (tags de la comunidad): precisión y notas con error de tus replays,
@@ -1573,7 +1584,7 @@
     };
     const msg = [];
     if (p.worst) {
-      msg.push(t('En mapas de {x} te va peor: {a}% de precisión contra {b}% en general.', { x: t(p.worst.label).toLowerCase(), a: pc(p.worst.acc), b: pc(p.all.acc) }));
+      msg.push(t('En mapas {x} te va peor: {a}% de precisión contra {b}% en general.', { x: kindOf(p.worst), a: pc(p.worst.acc), b: pc(p.all.acc) }));
       if (p.worst.stars < p.midStars + 0.2) msg.push(t('Y no es porque sean más difíciles: tienen estrellas parecidas a las demás.'));
       msg.push(t('En "Por habilidad" podés buscar mapas de eso para practicarlo.'));
     }
@@ -1581,7 +1592,7 @@
     if (!msg.length) msg.push(t('Te va parecido en todos los tipos de mapa.'));
     return `<h2>${t('Según el tipo de mapa')} <small>${t('tags votados por los jugadores de osu! en {n} de tus {m} replays', { n: p.count, m: p.total })}</small></h2>
       <p style="margin:4px 0 10px">${esc(msg.join(' '))}</p>
-      <table class="rtab"><thead><tr><th>${t('Tipo')}</th><th>${t('Precisión')}</th><th>${t('Notas con error')}</th><th>${t('Estrellas')}</th><th>Replays</th></tr></thead>
+      <table class="rtab"><thead><tr><th>${t('Tipo')}</th><th>${t('Precisión')}</th><th>${t('Notas con error')}</th><th>${t('Estrellas')}</th><th>${t('Replays')}</th></tr></thead>
       <tbody>${p.cats.map(row).join('')}<tr><td class="muted">${t('En general')}</td><td>${pc(p.all.acc)}%</td><td>${pc(p.all.bad)}%</td><td></td><td class="muted">${p.total}</td></tr></tbody></table>`;
   }
 
@@ -1649,13 +1660,13 @@
           <h1>${esc(user.username)}</h1>
           <div class="chips">
             <span class="chip"><b>PP</b>${cnt(Math.round(user.pp))}</span>
-            <span class="chip"><b>RANK</b>${cnt(user.rank, 0, '#')}</span>
+            <span class="chip"><b>${t('RANK')}</b>${cnt(user.rank, 0, '#')}</span>
             <span class="chip"><b>${esc(user.country)}</b>${cnt(user.countryRank, 0, '#')}</span>
             <span class="chip"><b>${t('PRECISIÓN')}</b>${cnt(user.acc, 2, '', '%')}</span>
             <span class="chip"><b>${t('PARTIDAS')}</b>${cnt(user.playcount)}</span>
           </div>
         </div>
-        <div class="result"><div class="muted" style="font-weight:800">Top play</div><div class="acc">${cnt(Math.round(scores[0].pp), 0, '', 'pp')}</div><div class="combo">${esc(scores[0].title)}</div></div>
+        <div class="result"><div class="muted" style="font-weight:800">${t('Top play')}</div><div class="acc">${cnt(Math.round(scores[0].pp), 0, '', 'pp')}</div><div class="combo">${esc(scores[0].title)}</div></div>
       </div>
     </div>
 
@@ -1665,17 +1676,17 @@
         <div class="tiles" style="margin-top:0">
           <div class="tile"><div class="k">${t('Nivel')}</div><div class="v">${cnt(level.stars, 1, '★')}</div><div class="s">${t('estrellas sin mods (top 20)')}</div></div>
           <div class="tile"><div class="k">${t('BPM real')}</div><div class="v">${cnt(Math.round(effBpm))}</div><div class="s">${t('con tus mods')}</div></div>
-          <div class="tile"><div class="k">Full combos</div><div class="v">${cnt(fc, 0, '', '%')}</div><div class="s">${t('{a} de {b}', { a: fc, b: scores.length })}</div></div>
+          <div class="tile"><div class="k">${t('Full combos')}</div><div class="v">${cnt(fc, 0, '', '%')}</div><div class="s">${t('{a} de {b}', { a: fc, b: scores.length })}</div></div>
           <div class="tile"><div class="k">${t('Precisión')}</div><div class="v">${cnt(scores.reduce((a, s) => a + s.acc, 0) / scores.length * 100, 1, '', '%')}</div><div class="s">${t('promedio del top')}</div></div>
         </div>
-        <h2 style="margin-top:22px">Mods <small>${t('en tu top 100')}</small></h2>
-        ${modTop.map(([k, n]) => `<div class="bar"><div>${esc(k)}</div><div class="track"><div class="fill" style="width:${n}%;background:var(--pink)"></div></div><div class="n">${n} plays</div></div>`).join('')}
+        <h2 style="margin-top:22px">${t('Mods')} <small>${t('en tu top 100')}</small></h2>
+        ${modTop.map(([k, n]) => `<div class="bar"><div>${esc(k)}</div><div class="track"><div class="fill" style="width:${n}%;background:var(--pink)"></div></div><div class="n">${playsLabel(n)}</div></div>`).join('')}
         <h2 style="margin-top:22px">${t('Aim o velocidad')} <small>${t('de qué depende la dificultad de tus mapas')}</small></h2>
         <div class="bar" style="grid-template-columns:70px 1fr 70px"><div class="muted">${t('velocidad')}</div>
           <div class="track" style="position:relative;overflow:visible;background:linear-gradient(90deg,#66ccff55,#ff66aa55)">
             <div style="position:absolute;left:${Math.max(0, Math.min(100, (aimShare - 0.35) / 0.3 * 100))}%;top:-5px;width:4px;height:20px;background:#fff;border-radius:2px"></div>
             <div style="position:absolute;left:${Math.max(0, Math.min(100, (aimPool - 0.35) / 0.3 * 100))}%;top:-3px;width:2px;height:16px;background:var(--dim)"></div>
-          </div><div class="muted" style="text-align:right">aim</div></div>
+          </div><div class="muted" style="text-align:right">${t('aim')}</div></div>
         <p class="muted" style="font-size:13px;margin:6px 0 0">${t(aimShare > aimPool + 0.02 ? 'Tu top es más de <b style="color:var(--pink)">aim</b> que el mapa promedio.' : aimShare < aimPool - 0.02 ? 'Tu top es más de <b style="color:var(--great)">velocidad</b> que el mapa promedio.' : 'Tu top está equilibrado entre aim y velocidad.')} ${t('(la línea gris es el promedio)')}</p>
       </div>
       <div class="panel">
@@ -1699,7 +1710,7 @@
     <section>
       <h2>${t('Tus top plays')}</h2>
       <div class="panel" style="padding:8px 12px">
-        <table class="rtab"><thead><tr><th>#</th><th>${t('Mapa')}</th><th>Mods</th><th>★</th><th>${t('Precisión')}</th><th>Misses</th><th>pp</th><th></th></tr></thead><tbody>
+        <table class="rtab"><thead><tr><th>#</th><th>${t('Mapa')}</th><th>${t('Mods')}</th><th>★</th><th>${t('Precisión')}</th><th>${t('Misses')}</th><th>pp</th><th></th></tr></thead><tbody>
         ${scores.map((s, i) => `<tr><td class="muted">${i + 1}</td><td class="ttl">${esc(s.artist)} - ${esc(s.title)} <span class="muted">[${esc(s.version)}]</span></td>
           <td>${esc(modsOf(s).join('') || 'NM')}</td><td>${f2(s.stars)}</td><td>${(s.acc * 100).toFixed(2)}%</td>
           <td style="color:${s.misses ? 'var(--miss)' : 'var(--ok)'}">${s.misses}</td><td style="color:var(--pink);font-weight:900">${Math.round(s.pp)}</td>

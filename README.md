@@ -41,6 +41,8 @@ There is also a **Full analysis** tab that looks at your last N replays at once,
 
 Made by **[GoldPicuso](https://osu.ppy.sh/users/GoldPicuso)**. If it helped you, you can [support me on Ko-fi ☕](https://ko-fi.com/goldpicuso).
 
+Russian translation by **qwizzy** — thank you! 🇷🇺
+
 Fan-made project, **not affiliated with osu! or ppy**. Map downloads come from the [osu.direct](https://osu.direct) mirror; beatmap covers and previews belong to their owners.
 
 © 2026 GoldPicuso. All rights reserved.

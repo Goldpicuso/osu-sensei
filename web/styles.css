@@ -35,6 +35,12 @@ nav .wrap { overflow-x: auto; scrollbar-width: none; }
 .langsel button.on { background: var(--pink-soft); color: var(--pink); }
 .navuser { display: flex; align-items: center; gap: 6px; flex-shrink: 0; white-space: nowrap; }
 .navuser .login { padding: 8px 14px; font-size: 14px; }
+/* ruso: los textos son más largos; compactamos la barra para que entre el botón de login */
+html[lang="ru"] nav .wrap { gap: 18px; }
+html[lang="ru"] .tabs { gap: 4px; }
+html[lang="ru"] .tabs a { padding: 8px 11px; font-size: 14px; }
+html[lang="ru"] .navdrop { padding: 8px 11px; font-size: 13px; }
+html[lang="ru"] .navuser .login { padding: 8px 11px; font-size: 13px; }
 .navuser .me { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 14px; }
 .navuser .me img { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; background: var(--card); }
 .navuser .out { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 13px; padding: 4px; }
@@ -434,6 +440,24 @@ html.intro-on { overflow: hidden; }
 .skel .cv, .skel .info i, .skelhero { background: linear-gradient(90deg, var(--card) 25%, var(--card-hi) 50%, var(--card) 75%); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }
 .map.skel { grid-template-columns: 104px 1fr; min-height: 104px; pointer-events: none; }
 .map.skel:hover { transform: none; box-shadow: none; }
+/* celular: tapa + título + stats arriba, y lo del medio (encaja, pp, votado) en una fila abajo */
+@media (max-width: 560px) {
+  .map:not(.skel) { grid-template-columns: 84px minmax(0, 1fr) auto; grid-template-areas: 'cv info stats' 'mid mid mid' 'acts acts acts'; }
+  .map .cv { grid-area: cv; min-height: 0; }
+  .map .info { grid-area: info; padding: 10px 10px 10px 12px; }
+  .map .t { font-size: 15px; }
+  .map .stats { grid-area: stats; padding: 8px 10px; }
+  .map .mid { grid-area: mid; text-align: left; flex-direction: row; flex-wrap: wrap; justify-content: flex-start; align-items: baseline; gap: 2px 12px; padding: 8px 12px; border-top: 1px solid var(--line); }
+  .map .fit { font-size: 15px; }
+  .map .by, .map .voted, .map .pp { white-space: normal; }
+  /* sin mouse no hay hover: los botones quedan siempre a la vista, en su propia fila */
+  .map .actions, .map:hover .actions { grid-area: acts; position: static; opacity: 1; transform: none; flex-wrap: wrap; padding: 0 12px 10px; }
+  .map .actions a, .map .actions button { white-space: nowrap; background: #0006; }
+  /* tablas anchas (top plays, replays): scroll de costado adentro, no en toda la página */
+  table.rtab { display: block; overflow-x: auto; }
+  .hero .in { grid-template-columns: 1fr !important; } /* el perfil fija 3 columnas inline */
+  .rtab .ttl { max-width: 220px; }
+}
 .skel .info { display: flex; flex-direction: column; gap: 10px; justify-content: center; }
 .skel .info i { display: block; height: 12px; border-radius: 6px; }
 .skel .info i:nth-child(1) { width: 70%; height: 16px; }

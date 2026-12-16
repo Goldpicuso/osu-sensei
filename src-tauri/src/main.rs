@@ -47,18 +47,45 @@ fn find_osu_dir(data: &Path) -> Option<PathBuf> {
         .and_then(|v| v["osuDir"].as_str().map(PathBuf::from));
     let mut cands: Vec<PathBuf> = saved.into_iter().collect();
     if let Ok(d) = std::env::var("OSU_DIR") { cands.push(d.into()); }
-    if let Ok(d) = std::env::var("LOCALAPPDATA") { cands.push(Path::new(&d).join("osu!")); }
-    for l in b'C'..=b'Z' {
-        let root = format!("{}:\\", l as char);
-        for sub in ["osu!", "Games\\osu!", "Juegos\\osu!", "Program Files\\osu!", "Program Files (x86)\\osu!"] {
-            cands.push(Path::new(&root).join(sub));
+    #[cfg(windows)]
+    {
+        if let Ok(d) = std::env::var("LOCALAPPDATA") { cands.push(Path::new(&d).join("osu!")); }
+        for l in b'C'..=b'Z' {
+            let root = format!("{}:\\", l as char);
+            for sub in ["osu!", "Games\\osu!", "Juegos\\osu!", "Program Files\\osu!", "Program Files (x86)\\osu!"] {
+                cands.push(Path::new(&root).join(sub));
+            }
+        }
+    }
+    // En Linux, osu! stable corre con Wine: se busca en los lugares donde lo dejan osu-winello, Wine y Lutris.
+    #[cfg(not(windows))]
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let user = std::env::var("USER").unwrap_or_default();
+        let mut prefixes: Vec<PathBuf> = std::env::var_os("WINEPREFIX").map(PathBuf::from).into_iter().collect();
+        prefixes.extend([home.join(".wine"), home.join("Games/osu"), home.join("Games/osu!"), home.join(".local/share/wineprefixes/osu")]);
+        for sub in ["osu-wine/osu!", "osu-wine/OSU", "osu-wine/osu", "osu!"] { cands.push(home.join(".local/share").join(sub)); }
+        for sub in ["osu!", "Games/osu!", "Juegos/osu!", ".osu"] { cands.push(home.join(sub)); }
+        for p in prefixes {
+            let local = format!("users/{user}/AppData/Local/osu!");
+            for sub in ["osu!", "Program Files/osu!", "Program Files (x86)/osu!", local.as_str()] {
+                cands.push(p.join("drive_c").join(sub));
+            }
         }
     }
     cands.into_iter().find(|d| looks_like_osu(d))
 }
 
+/// Carpeta de datos de osu!lazer: %APPDATA%\osu en Windows; en Linux ~/.local/share/osu (o la de Flatpak).
 fn lazer_dir(sub: &str) -> Option<PathBuf> {
-    std::env::var("APPDATA").ok().map(|d| Path::new(&d).join("osu").join(sub)).filter(|d| d.is_dir())
+    #[cfg(windows)]
+    let roots: Vec<PathBuf> = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("osu")).into_iter().collect();
+    #[cfg(not(windows))]
+    let roots: Vec<PathBuf> = {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| home.as_ref().map(|h| h.join(".local/share")));
+        xdg.map(|d| d.join("osu")).into_iter().chain(home.map(|h| h.join(".var/app/sh.ppy.osu/data/osu"))).collect()
+    };
+    roots.into_iter().map(|d| d.join(sub)).find(|d| d.is_dir())
 }
 
 // ---------- índice de mapas: md5 del .osu -> ruta ----------
@@ -509,11 +536,16 @@ fn download(app: &AppHandle, set: &str) -> Res {
     let _ = fs::create_dir_all(&dir);
     let file = dir.join(format!("{set}.osz"));
     if fs::write(&file, &body).is_err() { return json_res(500, json!({ "error": "No pude guardar el mapa." })); }
-    // Con osu! stable: osu!.exe <archivo.osz> lo importa (y abre osu! si estaba cerrado).
-    // Si no, se abre con el programa que Windows tenga para .osz (por ejemplo lazer).
-    let exe = osu_dir().map(|d| d.join("osu!.exe")).filter(|p| p.is_file());
-    let opened = exe.map(|e| std::process::Command::new(e).arg(&file).spawn().is_ok()).unwrap_or(false)
-        || app.opener().open_path(file.to_string_lossy(), None::<&str>).is_ok();
+    // Windows, con osu! stable: osu!.exe <archivo.osz> lo importa (y abre osu! si estaba cerrado).
+    #[cfg(windows)]
+    let stable = osu_dir().map(|d| d.join("osu!.exe")).filter(|p| p.is_file())
+        .map(|e| std::process::Command::new(e).arg(&file).spawn().is_ok()).unwrap_or(false);
+    // Linux (osu! stable con Wine): se deja el .osz en Songs y osu! lo importa solo cuando vuelve a mirar esa carpeta.
+    #[cfg(not(windows))]
+    let stable = osu_dir().map(|d| d.join("Songs")).filter(|d| d.is_dir())
+        .map(|d| fs::copy(&file, d.join(format!("{set}.osz"))).is_ok()).unwrap_or(false);
+    // Si no, se abre con el programa que tenga la compu para .osz (por ejemplo lazer).
+    let opened = stable || app.opener().open_path(file.to_string_lossy(), None::<&str>).is_ok();
     if opened { json_res(200, json!({ "ok": true })) } else {
         let _ = app.opener().reveal_item_in_dir(&file);
         json_res(200, json!({ "ok": false, "error": "Lo bajé, pero no pude abrir osu!: te muestro el archivo." }))

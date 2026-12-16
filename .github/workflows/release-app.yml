@@ -1,4 +1,4 @@
-# Arma el instalador de la app de escritorio y lo publica en GitHub Releases (gratis, en una PC de GitHub).
+# Arma la app de escritorio (Windows y Linux) y la publica en GitHub Releases (gratis, en PCs de GitHub).
 # Cómo usarlo: subí la versión nueva (npm run app:version 0.2.0, commit, git push) y después en GitHub →
 # Actions → "Publicar app de escritorio" → Run workflow. La app avisa sola a quien tenga una versión anterior.
 name: Publicar app de escritorio
@@ -8,6 +8,15 @@ on:
 
 permissions:
   contents: write
+
+env:
+  RELEASE_BODY: |
+    **Windows:** descargá el instalador (`osu!sensei_..._x64-setup.exe`) de acá abajo y abrilo.
+    Si Windows dice "Windows protegió tu PC", tocá **Más información → Ejecutar de todas formas** (pasa con las apps gratis que no pagan un certificado).
+
+    **Linux:** bajá el `.AppImage`, dale permiso para ejecutarse (`chmod +x`) y abrilo. Esa versión se actualiza sola. También está el `.deb` para Ubuntu/Debian.
+
+    Creado por GoldPicuso.
 
 jobs:
   windows:
@@ -37,31 +46,96 @@ jobs:
         with:
           tagName: app-v__VERSION__
           releaseName: osu!sensei __VERSION__
-          releaseBody: |
-            Descargá el instalador (`osu!sensei_..._x64-setup.exe`) de acá abajo y abrilo.
-            Si Windows dice "Windows protegió tu PC", tocá **Más información → Ejecutar de todas formas** (pasa con las apps gratis que no pagan un certificado).
-            Creado por GoldPicuso.
+          releaseBody: ${{ env.RELEASE_BODY }}
           releaseDraft: false
           prerelease: false
-          includeUpdaterJson: true
+          includeUpdaterJson: false
 
-      # latest.json es lo que leen las apps instaladas para saber si hay versión nueva.
-      # Lo armamos acá (la herramienta de arriba no siempre lo sube): versión, firma y dirección del instalador.
+      # La firma del instalador, para armar latest.json al final.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sig-windows
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe.sig
+
+  # Va después de Windows para no crear dos veces la misma versión en GitHub.
+  linux:
+    needs: windows
+    # Ubuntu un poco viejo a propósito: así el AppImage anda también en Linux más viejos.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Programas que necesita Tauri en Linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - run: npm ci
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        with:
+          tagName: app-v__VERSION__
+          releaseName: osu!sensei __VERSION__
+          releaseBody: ${{ env.RELEASE_BODY }}
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: false
+          # En tauri.conf.json solo está el instalador de Windows (nsis); acá pedimos los de Linux.
+          args: --bundles appimage,deb
+
+      # En Linux la app se actualiza con el AppImage.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sig-linux
+          path: src-tauri/target/release/bundle/appimage/*.AppImage.sig
+
+  # latest.json es lo que leen las apps instaladas para saber si hay versión nueva:
+  # versión, y para cada sistema la firma y la dirección del archivo.
+  latest:
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: sigs
+
       - name: Subir latest.json
-        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
           TAG="app-v$VERSION"
-          EXE=$(gh release view "$TAG" --json assets -q '.assets[].name' | grep -- '-setup\.exe$')
-          SIG=$(cat src-tauri/target/release/bundle/nsis/*-setup.exe.sig)
+          ASSETS=$(gh release view "$TAG" --json assets -q '.assets[].name')
+          EXE=$(echo "$ASSETS" | grep -- '-setup\.exe$')
+          APPIMAGE=$(echo "$ASSETS" | grep -- '\.AppImage$')
+          SIG_WIN=$(cat sigs/sig-windows/*.sig)
+          SIG_LINUX=$(cat sigs/sig-linux/*.sig)
           node -e '
-            const [version, tag, exe, signature] = process.argv.slice(1);
-            const url = `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/${tag}/${encodeURIComponent(exe)}`;
+            const [version, tag, exe, sigWin, appimage, sigLinux] = process.argv.slice(1);
+            const url = (f) => `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/${tag}/${encodeURIComponent(f)}`;
             const out = { version, notes: "Versión nueva de osu!sensei", pub_date: new Date().toISOString(),
-              platforms: { "windows-x86_64": { signature, url } } };
+              platforms: {
+                "windows-x86_64": { signature: sigWin, url: url(exe) },
+                "linux-x86_64": { signature: sigLinux, url: url(appimage) },
+              } };
             require("fs").writeFileSync("latest.json", JSON.stringify(out, null, 2));
-          ' "$VERSION" "$TAG" "$EXE" "$SIG"
+          ' "$VERSION" "$TAG" "$EXE" "$SIG_WIN" "$APPIMAGE" "$SIG_LINUX"
           cat latest.json
           gh release upload "$TAG" latest.json --clobber

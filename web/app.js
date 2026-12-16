@@ -106,7 +106,10 @@
       ranked = j.maps; localOnly = j.localOnly; tagNames = j.tagNames ?? {};
     } else {
       // Si la caché del navegador falla (pasa con archivos grandes), se pide de nuevo sin caché.
-      const maps = await fetch('data/maps.json').then((r) => r.json()).catch(() => fetch('data/maps.json', { cache: 'no-store' }).then((r) => r.json()));
+      const getJson = (p) => fetch(p).then((r) => r.json()).catch(() => fetch(p, { cache: 'no-store' }).then((r) => r.json()));
+      const maps = await getJson('data/maps.json');
+      // La base viene partida (Cloudflare no sube archivos de más de 25 MB): `more` lista las otras partes.
+      for (const part of await Promise.all((maps.more ?? []).map(getJson))) maps.maps.push(...part.maps);
       ranked = L.decodeMaps(maps);
       tagNames = maps.tagNames ?? {}; // tags de osu! votados por jugadores (si la base ya los tiene)
       if (state.desktop) { // marca los mapas que ya tenés en tu carpeta Songs

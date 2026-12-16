@@ -4,7 +4,7 @@
 //   ej: node tools/export-site.js https://osu-coach-api.tunombre.workers.dev
 import { readFile, writeFile, mkdir, copyFile, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { toRow, makeData, SITE_FILES, HEADERS } from './map-rows.js';
+import { toRow, makeData, splitData, loadParts, SITE_FILES, HEADERS } from './map-rows.js';
 
 // Con --solo-pagina: deja la base que ya está publicada (la baja de la página) y solo actualiza el código.
 //   Sirve cuando cambiaste la página pero tu cache/ está atrasada respecto de la base publicada.
@@ -12,8 +12,8 @@ const argv = process.argv.slice(2);
 const api = (argv.find((a) => !a.startsWith('--')) || '').replace(/\/$/, '');
 const ONLY_PAGE = argv.includes('--solo-pagina');
 const SITE = 'https://osu-coach.osucoach.workers.dev';
-const published = ONLY_PAGE ? await (await fetch(`${SITE}/data/maps.json?t=${Date.now()}`, { cache: 'no-store' })).text() : null;
-if (ONLY_PAGE && !published.startsWith('{')) throw new Error('No pude bajar la base publicada');
+const published = ONLY_PAGE ? await loadParts(async (p) => (await fetch(`${SITE}/${p}?t=${Date.now()}`, { cache: 'no-store' })).json()) : null;
+if (ONLY_PAGE && !published?.maps?.length) throw new Error('No pude bajar la base publicada');
 const root = new URL('../', import.meta.url);
 const dist = new URL('../dist/', import.meta.url);
 const load = async (f) => { try { return JSON.parse(await readFile(new URL(`cache/${f}`, root), 'utf8')); } catch { return {}; } };
@@ -38,8 +38,8 @@ await writeFile(new URL('_headers', dist), HEADERS);
 await writeFile(new URL('files.json', dist), JSON.stringify([...SITE_FILES, 'config.js']));
 
 if (ONLY_PAGE) {
-  await writeFile(new URL('data/maps.json', dist), published);
-  console.log(`dist/ listo · solo la página (base publicada: ${JSON.parse(published).maps.length} mapas)${api ? ` · API ${api}` : ''}`);
+  for (const [p, text] of splitData(published)) await writeFile(new URL(p, dist), text);
+  console.log(`dist/ listo · solo la página (base publicada: ${published.maps.length} mapas)${api ? ` · API ${api}` : ''}`);
   process.exit(0);
 }
 
@@ -52,7 +52,6 @@ for (const m of Object.values(ranked)) {
   if (!m || m.skip) continue;
   rows.push(toRow(m, pp[m.md5], apiList[m.beatmapId]?.stars));
 }
-const data = makeData(rows);
-const text = JSON.stringify(data);
-await writeFile(new URL('data/maps.json', dist), text);
-console.log(`dist/ listo · ${rows.length} mapas · maps.json ${(text.length / 1e6).toFixed(1)} MB${api ? ` · API ${api}` : ' · (sin URL de Worker todavía)'}`);
+const parts = splitData(makeData(rows));
+for (const [p, text] of parts) await writeFile(new URL(p, dist), text);
+console.log(`dist/ listo · ${rows.length} mapas · ${parts.length} archivos${api ? ` · API ${api}` : ' · (sin URL de Worker todavía)'}`);

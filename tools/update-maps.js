@@ -20,7 +20,7 @@ import { BeatmapDecoder } from 'osu-parsers';
 import { api, downloadOsuMd5 } from '../src/osuApi.js';
 import { fingerprint } from '../src/fingerprint.js';
 import { mapPp } from '../src/pp.js';
-import { toRow, makeData, FIELDS, SITE_FILES, HEADERS } from './map-rows.js';
+import { toRow, makeData, splitData, loadParts, FIELDS, SITE_FILES, HEADERS } from './map-rows.js';
 
 const argv = process.argv.slice(2);
 const site = (argv.find((a) => /^https?:/.test(a)) || 'https://osu-coach.osucoach.workers.dev').replace(/\/$/, '');
@@ -37,7 +37,7 @@ const get = async (path, as = 'text') => {
 };
 
 // ---------- 1) la página publicada ----------
-const pub = await get('data/maps.json', 'json');
+const pub = await loadParts((p) => get(p, 'json'));
 const F = pub.fields, ix = (k) => F.indexOf(k);
 const rows = new Map(); // beatmapId → fila en el formato actual (FIELDS)
 for (const r of pub.maps) {
@@ -179,8 +179,8 @@ if (changed) {
   await writeFile(new URL('files.json', dist), JSON.stringify(files));
   await writeFile(new URL('_headers', dist), HEADERS);
   // el rango queda marcado como completo recién cuando no falta bajar nada
-  const text = JSON.stringify(makeData([...rows.values()], tagNames, todo.length - batch.length === 0 && fails === 0 ? RANGE : pub.range ?? '4.5-8'));
-  await writeFile(new URL('data/maps.json', dist), text);
-  console.log(`dist/ listo · maps.json ${(text.length / 1e6).toFixed(1)} MB`);
+  const parts = splitData(makeData([...rows.values()], tagNames, todo.length - batch.length === 0 && fails === 0 ? RANGE : pub.range ?? '4.5-8'));
+  for (const [p, text] of parts) await writeFile(new URL(p, dist), text);
+  console.log(`dist/ listo · ${parts.map(([p, t]) => `${p} ${(t.length / 1e6).toFixed(1)} MB`).join(' · ')}`);
 }
 if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `changed=${changed}\n`);

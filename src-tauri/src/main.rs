@@ -563,11 +563,12 @@ fn is_internal(url: &tauri::Url) -> bool {
     url.host_str() == Some("coach.localhost") || ["coach", "about", "blob", "data"].contains(&url.scheme())
 }
 
-/// La base de mapas publicada (se actualiza sola cada 6 h). Se guarda una copia para usar sin internet.
-fn maps_db() -> Res {
-    let copy = ctx().data.join("maps.json");
+/// La base de mapas publicada (se actualiza sola). Viene partida: data/maps.json, data/maps-2.json…
+/// Se guarda una copia de cada parte para usar sin internet.
+fn maps_db(name: &str) -> Res {
+    let copy = ctx().data.join(name);
     let t = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    if let Ok((200, _, body)) = fetch(&format!("{SITE}/data/maps.json?t={t}")) {
+    if let Ok((200, _, body)) = fetch(&format!("{SITE}/data/{name}?t={t}")) {
         if body.starts_with(b"{") {
             let _ = fs::write(&copy, &body);
             return res(200, "application/json", "no-store", body);
@@ -587,7 +588,12 @@ fn handle(app: &AppHandle, req: &Request<Vec<u8>>) -> Res {
         let parts: Vec<String> = rest.split('/').filter(|s| !s.is_empty()).map(pct_decode).collect();
         return api(app, req, &parts, &query);
     }
-    if path == "data/maps.json" { return maps_db(); }
+    if let Some(name) = path.strip_prefix("data/") {
+        let n = name.strip_prefix("maps").and_then(|s| s.strip_suffix(".json")).unwrap_or("x");
+        if n.is_empty() || n.strip_prefix('-').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())) {
+            return maps_db(name);
+        }
+    }
     let file = if path.is_empty() { "index.html".to_string() } else { pct_decode(path) };
     if file.contains("..") { return empty(403); }
     // Archivos de la página: dentro del programa (versión instalada) o en web/ (mientras se programa).

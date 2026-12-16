@@ -8,9 +8,10 @@
 // Uso: node tools/check-skills.js [url de la página]
 const { decodeMaps, tagNames } = await import('../web/src/lib.js');
 const { FOCUS, buildPercentiles } = await import('../src/recommend.js');
+const { loadParts } = await import('./map-rows.js');
 
 const site = (process.argv[2] || 'https://osu-coach.osucoach.workers.dev').replace(/\/$/, '');
-const j = await (await fetch(`${site}/data/maps.json?t=${Date.now()}`)).json();
+const j = await loadParts(async (p) => (await fetch(`${site}/${p}?t=${Date.now()}`)).json());
 const names = tagNames(j), maps = decodeMaps(j), pct = buildPercentiles(maps);
 
 // habilidad → tag de la comunidad que debería coincidir

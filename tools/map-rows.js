@@ -26,6 +26,30 @@ export function toRow(m, p, stars) {
 // recorre todos los años para sumar los ranked viejos que faltan.
 export const makeData = (rows, tagNames = null, range = null) => ({ version: 1, generated: new Date().toISOString(), fields: FIELDS, style: STYLE, ...(range && { range }), ...(tagNames && { tagNames }), maps: rows });
 
+// Cloudflare no sube archivos de más de 25 MB: la base va partida. data/maps.json trae las columnas y los
+// mapas más jugados; `more` lista los demás archivos (data/maps-2.json…), cada uno { maps: [...] }.
+// Las versiones viejas de la app solo leen data/maps.json: igual andan, con los mapas más jugados.
+export const PART = 50000;
+export function splitData(data) {
+  const pc = FIELDS.indexOf('playcount');
+  const maps = [...data.maps].sort((a, b) => (b[pc] ?? 0) - (a[pc] ?? 0));
+  const chunks = [];
+  for (let i = 0; i < maps.length; i += PART) chunks.push(maps.slice(i, i + PART));
+  if (!chunks.length) chunks.push([]);
+  const more = chunks.slice(1).map((_, i) => `data/maps-${i + 2}.json`);
+  return [
+    ['data/maps.json', JSON.stringify({ ...data, maps: chunks[0], ...(more.length && { more }) })],
+    ...more.map((p, i) => [p, JSON.stringify({ maps: chunks[i + 1] })]),
+  ];
+}
+// Baja la base publicada entera (todas sus partes) y la junta en un solo objeto. get(path) → objeto JSON.
+export async function loadParts(get) {
+  const data = await get('data/maps.json');
+  for (const p of data.more ?? []) data.maps.push(...(await get(p)).maps);
+  delete data.more;
+  return data;
+}
+
 // Archivos de la página (además de config.js, _headers y data/). La actualización automática los
 // vuelve a bajar de la página publicada para no pisar el código con una versión vieja.
 export const SITE_FILES = ['index.html', 'i18n.js', 'app.js', 'styles.css', 'lib.js', 'lib.js.map', 'viewer.js', 'skin.js', 'logo.svg'];

@@ -12,13 +12,21 @@ const ruleset = new StandardRuleset();
 
 function readFrames(frames, flipY) {
   const t = [], x = [], y = [], held = [], presses = [];
-  let prev1 = false, prev2 = false;
+  let prev1 = false, prev2 = false, open1 = null, open2 = null;
   for (const f of frames) {
     const b = f.buttonState;
     const k1 = (b & 5) !== 0, k2 = (b & 10) !== 0; // M1/K1 y M2/K2
     const py = flipY ? 384 - f.position.y : f.position.y;
     t.push(f.startTime); x.push(f.position.x); y.push(py); held.push(k1 || k2);
-    if ((k1 && !prev1) || (k2 && !prev2)) presses.push({ time: f.startTime, x: f.position.x, y: py, key: k1 && !prev1 ? (k2 && !prev2 ? 0 : 1) : 2 });
+    // up: cuándo se soltó la tecla de ese toque (para medir cuánto la mantuviste)
+    if (!k1 && prev1 && open1) { open1.up ??= f.startTime; open1 = null; }
+    if (!k2 && prev2 && open2) { open2.up ??= f.startTime; open2 = null; }
+    if ((k1 && !prev1) || (k2 && !prev2)) {
+      const p = { time: f.startTime, x: f.position.x, y: py, key: k1 && !prev1 ? (k2 && !prev2 ? 0 : 1) : 2 };
+      presses.push(p);
+      if (k1 && !prev1) open1 = p;
+      if (k2 && !prev2) open2 = p;
+    }
     prev1 = k1; prev2 = k2;
   }
   return { t, x, y, held, presses };
@@ -365,6 +373,31 @@ export function analyze(score, beatmap, replayInfo = {}) {
   const fingers = { k1: keyStat(keyErr[1]), k2: keyStat(keyErr[2]) };
   const tapping = { streamNotes, extraPresses: streamPresses, extra: streamNotes ? streamPresses / streamNotes : 0, fingers };
 
+  // Cuánto mantenés cada tecla en los círculos (en los sliders hay que mantener: no cuentan).
+  // "De más": bastante más que lo normal para esa tecla en este replay.
+  const holdMs = { 1: [], 2: [] }, held = [];
+  objs.forEach((o, i) => {
+    const p = o.press;
+    if (!p || o.isSlider || !p.key || p.up == null) return;
+    const ms = (p.up - p.time) / rate; // ms reales (con DT el replay va más rápido)
+    holdMs[p.key].push(ms); held.push({ o, i, p, ms });
+  });
+  const holdStat = (a) => ({ n: a.length, med: Math.round(median(a)) });
+  const normal = { 1: median(holdMs[1]), 2: median(holdMs[2]) };
+  const longHolds = held.filter(({ p, ms }) => holdMs[p.key].length >= 20 && ms >= Math.max(150, 2 * normal[p.key], normal[p.key] + 80))
+    .map(({ o, i, p, ms }) => {
+      const next = objs[i + 1];
+      const blocked = !!next && next.time < p.up; // todavía la tenías apretada cuando llegó la nota siguiente
+      // next: cómo te fue en la nota siguiente (0 = miss) · nextT: cuándo era (para marcarla en la lista de errores)
+      return { t: Math.round(o.time), key: p.key, ms: Math.round(ms), normal: Math.round(normal[p.key]), blocked, next: blocked ? next.result ?? 0 : null, nextT: blocked ? Math.round(next.time) : null };
+    });
+  const holds = {
+    k1: holdStat(holdMs[1]), k2: holdStat(holdMs[2]), long: longHolds,
+    marks: held.map(({ o, p, ms }) => [Math.round(o.time), Math.round(ms), p.key]), // [tiempo, ms, tecla] para dibujar
+    // todos los toques (también sliders) para la "key overlay": [apretó, soltó, tecla (0 = las dos)]
+    presses: fr.presses.map((p) => [Math.round(p.time), Math.round(p.up ?? fr.t.at(-1)), p.key]),
+  };
+
   const byKind = {};
   for (const k of ['salto grande', 'salto', 'burst', 'stream largo', 'otro']) byKind[k] = groupStats(objs.filter((o) => o.kind === k), true);
 
@@ -489,7 +522,7 @@ export function analyze(score, beatmap, replayInfo = {}) {
       notesByKind: Object.fromEntries(Object.entries(byKind).map(([k, g]) => [k, g.n])),
     },
     aim: { jumpSamples: along.length, overaim: mean(along), move: aimMove },
-    tapping,
+    tapping, holds,
     byKind, byAngle, streamHalf, quarters, missKinds, nerves,
     // Línea de tiempo compacta (para gráficos en la interfaz)
     objects: objs.map((o) => ({

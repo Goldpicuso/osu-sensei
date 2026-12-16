@@ -525,6 +525,8 @@
     }
     const s = e.target.closest('[data-similar]');
     if (s && s.dataset.similar) { similarState.refs = []; location.hash = '#/parecidos'; loadDb().then((db) => { const m = db.byMd5.get(s.dataset.similar); if (m) addRef(m); }); }
+    const si = e.target.closest('[data-similar-id]');
+    if (si) { similarState.refs = []; location.hash = '#/parecidos'; loadDb().then((db) => { const m = db.byId.get(Number(si.dataset.similarId)); if (m) addRef(m); else { similarState.missing = true; renderSimilar(); } }); }
   });
 
   // ---------- render del análisis ----------
@@ -554,6 +556,7 @@
             <span class="tag mods">${esc(A.map.mods)}</span>
             <span class="tag client">${esc(A.client.toUpperCase())}</span>
           </div>
+          ${A.map.beatmapId ? `<button class="btn simbtn" data-similar-id="${A.map.beatmapId}">${t('🔍 Mapas parecidos')}</button>` : ''}
         </div>
         <div class="result">
           <div class="grade">${grade(sc.accuracy, sc.misses)}</div>
@@ -602,10 +605,13 @@
           </div>
           <div class="hint">${t('Espacio: play/pausa · ← →: 2 segundos · A / D: error anterior / siguiente · la ✕ y la línea punteada muestran dónde tocaste')}<span id="musicHint">${D.viewer.audio ? '' : D.viewer.setId && D.viewer.audioFile ? t(' · cargando la música…') : t(' · este mapa no tiene música disponible')}</span></div>
         </div>
+        <div class="side">
         <div class="errs">
           <h3>${t('Errores')}</h3>
           <div class="seg" id="efilter"><button class="btn on" data-f="miss">${t('Misses')}</button><button class="btn" data-f="meh">100 / 50</button><button class="btn" data-f="sb">${t('Sliders')}</button></div>
           <div class="list" id="elist"></div>
+        </div>
+        ${keysPanel(A)}
         </div>
       </div>
     </section>
@@ -643,6 +649,78 @@
     $('#aNew').onclick = () => { state.viewer?.destroy(); state.viewer = null; $('#a-result').innerHTML = ''; $('#a-start').hidden = false; };
     drawTimeline(A);
     setupViewer(D.viewer, A);
+  }
+
+  // Cuánto mantenés cada tecla (solo círculos: en los sliders hay que mantener) y las veces que la dejaste de más.
+  function keysPanel(A) {
+    const h = A.holds;
+    if (!h || h.k1.n + h.k2.n < 30) return '';
+    const max = Math.max(h.k1.med, h.k2.med, 1) * 1.6;
+    const bar = (k, s, c) => `<div class="kbar"><b>K${k}</b><div class="tr"><i style="width:${Math.min(100, (s.med / max) * 100)}%;background:${c}"></i></div><span>${s.n ? `${s.med} ms` : '—'}</span></div>`;
+    // línea de tiempo: una rayita por toque, más alta cuanto más la mantuviste; las de más, en rojo
+    const t0 = A.objects[0]?.t ?? 0, t1 = A.objects.at(-1)?.t ?? 1, W = 300, H = 46;
+    const long = new Set(h.long.map((l) => l.t));
+    const lines = h.marks.map(([tm, ms]) => {
+      const x = (((tm - t0) / Math.max(1, t1 - t0)) * (W - 4) + 2).toFixed(1), y = (H - 2 - Math.min(H - 6, (ms / 400) * (H - 6))).toFixed(1);
+      return `<line x1="${x}" x2="${x}" y1="${H - 2}" y2="${y}"${long.has(tm) ? ' class="lg"' : ''}/>`;
+    }).join('');
+    const cost = h.long.filter((l) => l.blocked && l.next !== 300).length;
+    const next = (l) => !l.blocked ? t('no te molestó: la nota siguiente venía después')
+      : l.next === 300 ? t('la nota siguiente la tocaste bien con la otra tecla')
+      : `<span style="color:var(--miss)">${l.next === 0 ? t('la nota siguiente fue miss') : t('la nota siguiente fue un {r}', { r: l.next })}</span>`;
+    return `<div class="keys">
+      <h3>${t('Teclas')} <small>${t('cuánto las mantenés')}</small></h3>
+      ${bar(1, h.k1, 'var(--pink)')}${bar(2, h.k2, '#a07bff')}
+      ${h.presses ? `<div class="kov"><canvas id="kov"></canvas></div><div class="kcap">${t('en vivo con el replay: cada barra es cuánto mantuviste la tecla')}</div>` : ''}
+      <svg class="ktl" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${t('cada rayita es un toque · las rojas: la mantuviste de más')}">${lines}</svg>
+      <div class="kcap">${t('cada rayita es un toque · las rojas: la mantuviste de más')}</div>
+      ${h.long.length ? `<div class="ksum">${t('Te quedaste apretando {n} veces', { n: h.long.length })}${cost ? ` · <span style="color:var(--miss)">${t('{n} te costaron la nota siguiente', { n: cost })}</span>` : ''}</div>
+      <div class="seg" id="kfilter"><button class="btn${cost ? ' on' : ''}" data-f="cost">${t('Te hicieron errar ({n})', { n: cost })}</button><button class="btn${cost ? '' : ' on'}" data-f="all">${t('Todas ({n})', { n: h.long.length })}</button></div>
+      <div class="list${cost ? ' only' : ''}" id="klist">${cost ? '' : `<div class="d kempty">${t('Ninguna te hizo errar 👌')}</div>`}${h.long.map((l) => `<div class="err${l.blocked && l.next !== 300 ? ' cost' : ''}" data-t="${l.t}"><div class="tm">${Math.floor(l.t / 60000)}:${String(Math.floor(l.t / 1000) % 60).padStart(2, '0')}</div><div><div class="w">K${l.key} · ${l.ms} ms <small>${t('(lo normal: {n})', { n: l.normal })}</small></div><div class="d">${next(l)}</div></div></div>`).join('')}</div>`
+      : `<div class="ksum">${t('Nunca te quedaste apretando de más 👌')}</div>`}
+    </div>`;
+  }
+
+  // "Key overlay" (como la de tosu): un carril por tecla; cada barra es un toque y su largo, cuánto la mantuviste.
+  // Las barras nacen a la derecha (ahora) y corren hacia la izquierda a medida que avanza el replay.
+  function keyOverlay(viewer, presses) {
+    const cv = $('#kov');
+    if (!cv || !presses?.length) return;
+    const ctx = cv.getContext('2d'), WIN = 1200; // ms visibles
+    const colors = { 1: '#ff66aa', 2: '#a07bff' };
+    const draw = () => {
+      if (!document.body.contains(cv)) return; // se cerró el análisis
+      const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, hgt = cv.clientHeight;
+      if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(hgt * dpr); }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, hgt);
+      const now = viewer.now(), L = 34, lane = (hgt - 6) / 2, right = w - L - 2; // teclas a la derecha: las barras nacen ahí
+      const xOf = (tm) => right - ((now - tm) / WIN) * (right - 4);
+      // buscar el primer toque que todavía se ve (están ordenados por tiempo)
+      let lo = 0, hi = presses.length;
+      while (lo < hi) { const m = (lo + hi) >> 1; if (presses[m][0] < now - WIN - 3000) lo = m + 1; else hi = m; }
+      const down = { 1: false, 2: false };
+      for (let i = lo; i < presses.length && presses[i][0] <= now; i++) {
+        const [t0, t1, k] = presses[i];
+        if (t1 < now - WIN) continue;
+        for (const key of k === 0 ? [1, 2] : [k]) {
+          const x0 = Math.max(4, xOf(t0)), x1 = Math.min(right, xOf(Math.min(t1, now)));
+          if (t1 >= now) down[key] = true;
+          ctx.fillStyle = colors[key];
+          ctx.fillRect(x0, 3 + (key - 1) * lane + 4, Math.max(2, x1 - x0), lane - 8);
+        }
+      }
+      for (const key of [1, 2]) { // etiqueta de la tecla: se prende mientras está apretada
+        const y = 3 + (key - 1) * lane;
+        ctx.fillStyle = down[key] ? colors[key] : '#ffffff14';
+        ctx.fillRect(w - L + 2, y + 2, L - 6, lane - 4);
+        ctx.fillStyle = down[key] ? '#000' : '#ffffffaa';
+        ctx.font = '800 12px Nunito, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(`K${key}`, w - L + 2 + (L - 6) / 2, y + lane / 2);
+      }
+      requestAnimationFrame(draw);
+    };
+    requestAnimationFrame(draw);
   }
 
   function kindBars(byKind) {
@@ -904,6 +982,8 @@
 
     // lista de errores
     const R = V.radius;
+    // notas que erraste porque seguías apretando la tecla de la nota anterior: tiempo → tecla
+    const stuckAt = new Map((A.holds?.long ?? []).filter((l) => l.blocked && l.next !== 300).map((l) => [l.nextT, l.key]));
     const entries = objs.filter((o) => o.result !== undefined && (o.result !== 300 || o.sliderBreak)).map((o) => {
       let w, d, f;
       if (o.result === 0) {
@@ -916,6 +996,8 @@
         d = o.err == null ? (o.type === 'slider' ? t('perdiste parte del slider') : '') : t(o.err > 0 ? '{ms} ms tarde' : '{ms} ms temprano', { ms: Math.abs(o.err) });
       } else { f = 'sb'; w = `<span style="color:var(--break)">${t('Slider roto')}</span> · ${t(o.kind)}`; d = t('soltaste la tecla o el cursor se salió'); }
       if (o.sliderBreak && f !== 'sb') d += t(' · slider roto');
+      const stuck = stuckAt.get(o.t);
+      if (stuck) d += ` · <b style="color:var(--pink)">${t('te quedaste apretando K{k}', { k: stuck })}</b>`;
       return { o, f, w, d, sb: o.sliderBreak };
     });
     let filter = 'miss';
@@ -947,6 +1029,19 @@
       const errs = shown().map((e) => e.o.t);
       const target = dir > 0 ? errs.find((t) => t > now + 50) : [...errs].reverse().find((t) => t < now - 50);
       if (target != null) goTo(target);
+    };
+    keyOverlay(viewer, A.holds?.presses);
+    const kl = $('#klist');
+    const kf = $('#kfilter');
+    if (kf) kf.onclick = (e) => {
+      const b = e.target.closest('[data-f]'); if (!b) return;
+      kl.classList.toggle('only', b.dataset.f === 'cost');
+      $$('.btn', kf).forEach((x) => x.classList.toggle('on', x === b));
+    };
+    if (kl) kl.onclick = (e) => {
+      const it = e.target.closest('.err'); if (!it) return;
+      $$('.err', kl).forEach((x) => x.classList.toggle('cur', x === it));
+      goTo(Number(it.dataset.t));
     };
     $('#prevE').onclick = () => jump(-1);
     $('#nextE').onclick = () => jump(1);
@@ -1391,6 +1486,7 @@
     if (!similarState.ready) return;
     const words = wordsOf(similarState.text);
     if (!similarState.refs.length && !words.length) {
+      if (similarState.missing) { similarState.missing = false; out.innerHTML = `<div class="empty" style="margin-top:10px">${t('Ese mapa no está en la base (solo tiene mapas ranked, loved, qualified y pending de 3.5★ para arriba). Buscá otro arriba.')}</div>`; return; }
       out.innerHTML = `<div class="empty" style="margin-top:10px">${t('Buscá un mapa arriba (o tocá "parecidos" en cualquier tarjeta) para ver mapas con el mismo estilo, o escribí en el filtro de texto para buscar en toda la base.')}</div>`;
       return;
     }

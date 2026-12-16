@@ -4,6 +4,24 @@
 // Los {nombres} se reemplazan por valores: lo que venga de afuera tiene que pasar antes por esc().
 (function () {
   const EN = {
+    "🔍 Mapas parecidos": "🔍 Similar maps",
+    "Ese mapa no está en la base (solo tiene mapas ranked, loved, qualified y pending de 3.5★ para arriba). Buscá otro arriba.": "That map isn’t in the database (it only has ranked, loved, qualified and pending maps from 3.5★ up). Search for another one above.",
+    "Teclas": "Keys",
+    "cuánto las mantenés": "how long you hold them",
+    "en vivo con el replay: cada barra es cuánto mantuviste la tecla": "live with the replay: each bar is how long you held the key",
+    "cada rayita es un toque · las rojas: la mantuviste de más": "each line is a tap · red ones: you held it too long",
+    "Te quedaste apretando {n} veces": "You held a key too long {n} times",
+    "{n} te costaron la nota siguiente": "{n} cost you the next note",
+    "Te hicieron errar ({n})": "Made you miss ({n})",
+    "Todas ({n})": "All ({n})",
+    "Ninguna te hizo errar 👌": "None of them made you miss 👌",
+    "(lo normal: {n})": "(your usual: {n})",
+    "no te molestó: la nota siguiente venía después": "didn’t matter: the next note came later",
+    "la nota siguiente la tocaste bien con la otra tecla": "you hit the next note fine with the other key",
+    "la nota siguiente fue miss": "the next note was a miss",
+    "la nota siguiente fue un {r}": "the next note was a {r}",
+    "Nunca te quedaste apretando de más 👌": "You never held a key too long 👌",
+    "te quedaste apretando K{k}": "you were still holding K{k}",
     // palabras que ya están en inglés (se marcan con t() para otros idiomas)
     "RANK": "RANK", "Top play": "Top play", "Full combos": "Full combos", "Mods": "Mods", "aim": "aim", "RANKED": "RANKED", "APPROVED": "APPROVED", "Misses": "Misses", "Miss": "Miss", "miss": "miss", "streams": "streams", "Unstable rate": "Unstable rate", "Skin:": "Skin:", "combo": "combo", "fail": "fail", "Replays": "Replays",
     // ---------- index.html ----------
@@ -537,6 +555,24 @@
   };
   // Русский перевод. Ключи — те же испанские строки, что и в EN.
   const RU = {
+    "🔍 Mapas parecidos": "🔍 Похожие карты",
+    "Ese mapa no está en la base (solo tiene mapas ranked, loved, qualified y pending de 3.5★ para arriba). Buscá otro arriba.": "Этой карты нет в базе (там только ranked, loved, qualified и pending карты от 3.5★). Найди другую выше.",
+    "Teclas": "Клавиши",
+    "cuánto las mantenés": "сколько ты их держишь",
+    "en vivo con el replay: cada barra es cuánto mantuviste la tecla": "вместе с реплеем: каждая полоска — сколько ты держал клавишу",
+    "cada rayita es un toque · las rojas: la mantuviste de más": "каждая черта — нажатие · красные: держал слишком долго",
+    "Te quedaste apretando {n} veces": "Слишком долгих нажатий: {n}",
+    "{n} te costaron la nota siguiente": "из них стоили следующей ноты: {n}",
+    "Te hicieron errar ({n})": "Привели к ошибке ({n})",
+    "Todas ({n})": "Все ({n})",
+    "Ninguna te hizo errar 👌": "Ни одно не привело к ошибке 👌",
+    "(lo normal: {n})": "(обычно: {n})",
+    "no te molestó: la nota siguiente venía después": "не помешало: следующая нота была позже",
+    "la nota siguiente la tocaste bien con la otra tecla": "следующую ноту ты нормально нажал другой клавишей",
+    "la nota siguiente fue miss": "следующая нота — миск",
+    "la nota siguiente fue un {r}": "следующая нота — {r}",
+    "Nunca te quedaste apretando de más 👌": "Ты ни разу не передержал клавишу 👌",
+    "te quedaste apretando K{k}": "ты всё ещё держал K{k}",
     "Casi no tenés mapas {x} en tu top: abajo hay mapas para practicarlo.": "В твоём топе почти нет карт {x}: ниже есть карты, чтобы это потренировать.",
     "En mapas {x} te va peor: {a}% de precisión contra {b}% en general.": "На картах {x} у тебя хуже: {a}% точности против {b}% в целом.",
     "de saltos": "с джампами",

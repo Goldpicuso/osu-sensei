@@ -150,12 +150,14 @@
       history.replaceState(null, '', `#/${sub}`);
       tab = sub;
     }
-    const sub = tab === 'habilidad' || tab === 'parecidos' ? tab : null;
+    const sub = tab === 'habilidad' || tab === 'parecidos' || tab === 'plan' ? tab : null;
     if (sub) {
       tab = 'mapas';
       $$('#mapTabs [data-sub]').forEach((a) => a.classList.toggle('on', a.dataset.sub === sub));
       $('#sub-habilidad').hidden = sub !== 'habilidad';
       $('#sub-parecidos').hidden = sub !== 'parecidos';
+      $('#sub-plan').hidden = sub !== 'plan';
+      if (sub === 'plan') renderPlan(true);
     }
     $$('.view').forEach((v) => (v.hidden = v.id !== `view-${tab}`));
     $$('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
@@ -329,7 +331,7 @@
       const k = histKey(rep);
       if (have.has(k)) continue;
       have.add(k); added++;
-      h.push({ k, d: +new Date(rep.score.info.date) || Date.now(), md5: A.md5, id: A.map.beatmapId ?? null, st: r1(A.map.stars), mods: A.map.mods, acc: r1(A.score.accuracy * 100), mi: A.score.misses, p: rep.player, s: skillScores(A) });
+      h.push({ k, d: +new Date(rep.score.info.date) || Date.now(), md5: A.md5, id: A.map.beatmapId ?? null, st: r1(A.map.stars), mods: A.map.mods, acc: r1(A.score.accuracy * 100), mi: A.score.misses, p: rep.player, s: skillScores(A), w: [...new Set((A.findings ?? []).map((f) => f.id).filter((id) => id && L.FOCUS[id]))] });
     }
     if (!added) return;
     h.sort((a, b) => a.d - b.d);
@@ -402,21 +404,25 @@
     }
     return out;
   }
+  // Solo tus replays: los del jugador que más aparece (en Analizar se pueden abrir replays de otros)
+  function myHist() {
+    const all = histLoad();
+    if (!all.length) return { me: null, mine: [] };
+    const cnt = {};
+    for (const e of all) cnt[e.p] = (cnt[e.p] || 0) + 1;
+    const me = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0][0];
+    return { me, mine: all.filter((e) => e.p === me) };
+  }
   function renderProgress() {
     const box = $('#u-progress');
     if (!box) return;
-    const all = histLoad();
-    if (!all.length) {
+    const { me, mine } = myHist();
+    if (!mine.length) {
       box.innerHTML = `<section><div class="panel progcard"><h2>${t('Tu progreso')}</h2>
         <div class="empty" style="background:none;padding:10px 0 4px">${t('Todavía no analizaste replays. Abrí uno en Analizar (o tu carpeta entera en Completo) y acá vas a ver cómo cambia cada habilidad semana a semana.')}</div>
         <p style="text-align:center;margin:6px 0 0"><a class="btn pri" href="#/analizar">${t('Analizar replay')}</a> <a class="btn" href="#/completo">${t('Análisis completo')}</a></p></div></section>`;
       return;
     }
-    // Solo tus replays: los del jugador que más aparece (en Analizar se pueden abrir replays de otros)
-    const cnt = {};
-    for (const e of all) cnt[e.p] = (cnt[e.p] || 0) + 1;
-    const me = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0][0];
-    const mine = all.filter((e) => e.p === me);
     const weeks = weekly(mine);
     const trends = trendLines(mine);
     const lastDays = Math.floor((Date.now() - mine.at(-1).d) / 864e5);
@@ -1550,6 +1556,229 @@
         filtered ? t('Ningún mapa cumple esos filtros. Probá abrir un poco los rangos.') : undefined);
     };
     if (skillPending) $('#kForm').requestSubmit(); // lo tocaste mientras cargaba: se busca ahora
+  }
+
+  // ---------- plan de práctica (#/plan) ----------
+  // Una semana de 5 sesiones para 1 a 3 cosas que te faltan. Cada sesión: 1 mapa para calentar (más fácil),
+  // 2 del foco del día y 1 desafío (un poco más difícil). Qué practicar sale de "Tu progreso" (lo que el análisis
+  // te marca seguido, lo que viene bajando, lo más flojo); sin historial lo elegís vos. Se guarda solo en este dispositivo.
+  const PLAN_KEY = 'osu-coach-plan', PLAN_MAX = 3;
+  // De cada puntaje de "Tu progreso" a qué practicar, y al revés (para ver si lo que practicás mejora).
+  const PROG_FOCUS = { aim: 'jumps', streams: 'streams', acc: 'consistency', sliders: 'sliders' };
+  const FOCUS_PROG = {
+    jumps: 'aim', 'big-jumps': 'aim', 'sharp-angles': 'aim', 'wide-angles': 'aim', 'mid-angles': 'aim', precision: 'aim', overaim: 'aim', 'aim-control': 'aim', underaim: 'aim', 'aim-misses': 'aim',
+    streams: 'streams', stamina: 'streams', 'stream-speed': 'streams', bursts: 'streams', alt: 'streams', 'finger-control': 'streams',
+    sliders: 'sliders', tech: 'sliders', consistency: 'acc', 'rhythm-misses': 'acc', reading: 'acc', 'low-ar': 'acc', endurance: 'acc',
+  };
+  // Qué foco toca cada día, según cuántos elegiste (el primero es el que más falta: va más veces).
+  const PLAN_ORDER = [[0, 0, 0, 0, 0], [0, 1, 0, 1, 0], [0, 1, 2, 0, 1]];
+  const PLAN_ROLES = { warm: 'Calentar', focus: 'Foco', push: 'Desafío' };
+  let plan = null;
+  try { plan = JSON.parse(localStorage.getItem(PLAN_KEY) || 'null'); } catch { plan = null; }
+  if (!plan?.days?.length) plan = null;
+  const savePlan = () => { try { if (plan) localStorage.setItem(PLAN_KEY, JSON.stringify(plan)); else localStorage.removeItem(PLAN_KEY); } catch { /* sin lugar: sigue en pantalla */ } };
+  let planSetup = null; // pantalla de armado: { picked: [ids], why: { id: motivo }, n, stars, bpm, dt }
+  const focusName = (id) => t(SKILL_SHORT[id] ?? L.FOCUS[id]?.label ?? id);
+  const skName = (id) => t(PROG_SKILLS.find((sk) => sk.id === id)?.label ?? id);
+
+  // Qué te conviene practicar, con el motivo de cada cosa.
+  function suggestFoci(mine) {
+    const recent = mine.slice(-30), out = [];
+    const add = (id, why) => { if (L.FOCUS[id] && !out.some((x) => x.id === id)) out.push({ id, why }); };
+    // 1) lo que el análisis te marcó en varios de tus últimos replays
+    const cnt = {};
+    for (const e of recent) for (const id of e.w ?? []) cnt[id] = (cnt[id] || 0) + 1;
+    for (const [id, n] of Object.entries(cnt).sort((a, b) => b[1] - a[1])) if (n >= 2 && n >= recent.length * 0.2) add(id, { k: 'often', n, of: recent.length });
+    // 2) lo que viene bajando: el último mes contra los dos de antes (como en "Tu progreso")
+    if (mine.length) {
+      const end = mine.at(-1).d, M = 30 * 864e5;
+      for (const sk of PROG_SKILLS) {
+        const of = (a, b) => mine.filter((e) => e.d > a && e.d <= b).map((e) => e.s?.[sk.id]).filter((v) => v != null);
+        const now = of(end - M, end), before = of(end - 3 * M, end - M);
+        if (now.length < 3 || before.length < 3) continue;
+        const ch = Math.round(pctCh(avg(now), avg(before)));
+        if (ch <= -3) add(PROG_FOCUS[sk.id], { k: 'down', sk: sk.id, n: -ch });
+      }
+    }
+    // 3) lo más flojo. La precisión se mide distinto: un 100 baja la acc un tercio de lo que baja el "% sin errores".
+    const low = PROG_SKILLS.map((sk) => {
+      const v = recent.map((e) => e.s?.[sk.id]).filter((x) => x != null);
+      return v.length < 3 ? null : { sk: sk.id, score: sk.id === 'acc' ? 100 - 3 * (100 - avg(v)) : avg(v) };
+    }).filter(Boolean).sort((a, b) => a.score - b.score);
+    for (const x of low.slice(0, 2)) add(PROG_FOCUS[x.sk], { k: 'low', sk: x.sk });
+    return out.slice(0, PLAN_MAX);
+  }
+  function whyText(w) {
+    if (!w) return '';
+    if (w.k === 'often') return t('el análisis te lo marcó en {n} de tus últimos {m} replays', { n: w.n, m: w.of });
+    if (w.k === 'down') return t('{x}: bajó {n}% en el último mes', { x: skName(w.sk), n: w.n });
+    if (w.k === 'low') return t('{x}: es lo más flojo en tus replays', { x: skName(w.sk) });
+    return '';
+  }
+  // Tu nivel: el de lo último que analizaste; si no, el de tus replays (estrellas); si no, uno estándar.
+  function planLevel(mine) {
+    let lv = null;
+    try { lv = JSON.parse(localStorage.getItem(LEVEL_KEY) || 'null'); } catch { lv = null; }
+    if (lv?.stars) return { stars: lv.stars, bpm: lv.bpm || 180, dt: !!lv.dt, from: 'level' };
+    const st = mine.slice(-20).filter((e) => !/DT|NC/.test(e.mods ?? '') && e.st).map((e) => e.st).sort((a, b) => a - b);
+    if (st.length >= 3) return { stars: st[st.length >> 1] - 0.25, bpm: 180, dt: false, from: 'hist' };
+    return { stars: 4.5, bpm: 180, dt: false, from: null };
+  }
+
+  function buildPlan(db, foci, why, level) {
+    const pool = poolFor(db, level.dt), nudge = starNudge();
+    const ex = new Set(Object.keys(feedback)), sets = new Set(); // nada que marcaste, y ningún set repetido en la semana
+    // deltas: estrellas de más o de menos; si con la primera no hay mapas (p. ej. calentar a nivel bajo), prueba la siguiente.
+    const pick = (id, deltas, n) => {
+      for (const dStars of deltas) {
+        const [r] = L.recommend(pool.recDb, [{ id, weight: 1, count: 1, findings: [] }], { stars: level.stars + nudge + dStars, bpm: level.bpm },
+          { perFocus: n, maxFocus: 1, exclude: ex, excludeSets: sets, owned: db.owned, pct: pool.pct, tagNames: db.tagNames });
+        if (!r.maps.length) continue;
+        for (const x of r.maps) sets.add(x.map.setId ?? x.map.md5);
+        return r.maps.map((x) => x.map.md5);
+      }
+      return [];
+    };
+    const days = PLAN_ORDER[foci.length - 1].map((fi) => {
+      const id = foci[fi];
+      return { focus: id, maps: [
+        ...pick(id, [-0.7, -0.45, -0.25], 1).map((md5) => ({ md5, r: 'warm' })),
+        ...pick(id, [0], 2).map((md5) => ({ md5, r: 'focus' })),
+        ...pick(id, [0.5, 0.3], 1).map((md5) => ({ md5, r: 'push' })),
+      ] };
+    });
+    return { start: Date.now(), foci, why, level: { stars: level.stars, bpm: level.bpm, dt: level.dt }, days, done: {} };
+  }
+
+  // Cómo cambiaron tus puntajes desde que empezaste el plan: los replays jugados desde ese día contra el mes de antes.
+  function planSince(mine, p) {
+    const skills = [...new Set(p.foci.map((id) => FOCUS_PROG[id]).filter(Boolean))];
+    const after = mine.filter((e) => e.d >= p.start), before = mine.filter((e) => e.d < p.start && e.d >= p.start - 30 * 864e5);
+    const parts = [];
+    for (const id of skills) {
+      const a = after.map((e) => e.s?.[id]).filter((v) => v != null), b = before.map((e) => e.s?.[id]).filter((v) => v != null);
+      if (a.length && b.length >= 3) parts.push({ id, d: Math.round(pctCh(avg(a), avg(b))) });
+    }
+    return { parts, n: after.length };
+  }
+
+  // fresh: al entrar a la pestaña se muestra tu plan, o se vuelven a calcular las sugerencias (pudiste analizar más replays).
+  async function renderPlan(fresh = false) {
+    const box = $('#plan-box');
+    if (!box) return;
+    if (fresh) planSetup = null;
+    if (!plan || planSetup) return renderPlanSetup();
+    box.innerHTML = `<div class="muted" style="font-weight:700;margin:4px 0 12px">${t('Cargando la base de mapas…')}</div>${skeletonCards(4)}`;
+    const db = await loadDb();
+    if (!plan || planSetup) return renderPlan(); // cambiaste algo mientras cargaba
+    const p = plan, { mine } = myHist();
+    const mapOf = (md5) => { const m = db.byMd5.get(md5); return !m ? null : p.level.dt ? (m.pp?.dt?.stars ? dtMap(m) : null) : m; };
+    const total = p.days.reduce((s, d) => s + d.maps.length, 0), done = p.days.reduce((s, d) => s + d.maps.filter((x) => p.done[x.md5]).length, 0);
+    const since = planSince(mine, p);
+    const ago = Math.floor((Date.now() - p.start) / 864e5);
+    const col = (d) => (d >= 1 ? 'var(--ok)' : d <= -1 ? 'var(--miss)' : 'var(--muted)');
+    box.innerHTML = `<div class="panel plancard">
+      <div class="planhead">
+        <div><b>${t('Tu semana: {x}', { x: p.foci.map((id) => esc(focusName(id))).join(' · ') })}</b>
+          <div class="muted planmeta">${t('empezaste el {d}', { d: new Date(p.start).toLocaleDateString(window.I18N.lang, { day: 'numeric', month: 'short' }) })} · ★${f1(p.level.stars)} · ${Math.round(p.level.bpm)} BPM${p.level.dt ? t(' · con DT') : ''}</div></div>
+        <button class="btn" id="planNew">${t('Armar otro plan')}</button>
+      </div>
+      <div class="planbar"><i id="planBarFill" style="width:${total ? (100 * done) / total : 0}%"></i></div>
+      <div class="muted planmeta" id="planCount">${t('{d} de {n} mapas jugados', { d: done, n: total })}</div>
+      ${p.foci.some((id) => p.why?.[id]) ? `<ul class="planwhy">${p.foci.filter((id) => p.why?.[id]).map((id) => `<li><b>${esc(focusName(id))}</b> — ${esc(whyText(p.why[id]))}</li>`).join('')}</ul>` : ''}
+      <p class="planhow">${t('Cada sesión: un mapa para calentar, dos del foco del día y un desafío un poco más difícil. Jugalos en orden y tildá cada uno cuando lo termines (no hace falta pasarlo).')}</p>
+      <div class="plansince">${since.parts.length
+        ? `${t('Desde que empezaste el plan ({n} replays):', { n: since.n })} ${since.parts.map((x) => `<span>${esc(skName(x.id).toLowerCase())} <b style="color:${col(x.d)}">${signed(x.d)}</b></span>`).join(', ')}`
+        : t('Analizá replays mientras seguís el plan y acá vas a ver si mejora lo que estás practicando.')}</div>
+      ${done === total && total ? `<p class="plandone">🎉 ${t('¡Terminaste el plan! Analizá un par de replays para ver cómo te fue y armá el siguiente.')}</p>`
+        : ago >= 7 ? `<p class="muted" style="font-weight:700">${t('Ya pasó una semana: si querés, armá otro plan con lo que te falta ahora.')}</p>` : ''}
+    </div>
+    ${p.days.map((d, i) => {
+      const maps = d.maps.map((x) => ({ ...x, m: mapOf(x.md5) })).filter((x) => x.m);
+      const dn = maps.filter((x) => p.done[x.md5]).length;
+      return `<div class="focus planday" data-day="${i}">
+        <div class="focus-h"><h3>${t('Sesión {n}', { n: i + 1 })} · ${esc(focusName(d.focus))}</h3><span class="target" data-daycount>${dn === maps.length && maps.length ? '✓ ' : ''}${dn}/${maps.length}</span>
+          ${maps.length ? `<button class="btn" style="margin-left:auto;padding:5px 10px;font-size:13px" data-packall>${t('+ agregar la sesión al pack')}</button>` : ''}</div>
+        ${maps.length ? `<div class="maps">${maps.map((x) => `<div class="planitem${p.done[x.md5] ? ' done' : ''}">
+          <label class="check plancheck"><input type="checkbox" data-plandone="${esc(x.md5)}"${p.done[x.md5] ? ' checked' : ''}> <span class="role role-${x.r}">${t(PLAN_ROLES[x.r])}</span> <span>${t('jugado')}</span></label>
+          ${mapCard({ ...x.m, owned: db.owned.has(x.md5) }, { ppKey: x.m.dt ? 'dt' : 'nm' })}</div>`).join('')}</div>`
+          : `<div class="empty">${t('No encontré mapas para esta sesión a tu nivel. Probá armar otro plan con otro nivel.')}</div>`}
+      </div>`;
+    }).join('')}`;
+    $('#planNew').onclick = () => { planSetup = {}; renderPlan(); };
+  }
+  // Tildar un mapa: se guarda y se actualizan los números sin volver a dibujar todo.
+  document.addEventListener('change', (e) => {
+    const cb = e.target.closest('[data-plandone]');
+    if (!cb || !plan) return;
+    if (cb.checked) plan.done[cb.dataset.plandone] = Date.now(); else delete plan.done[cb.dataset.plandone];
+    savePlan();
+    cb.closest('.planitem').classList.toggle('done', cb.checked);
+    const day = cb.closest('.planday'), boxes = $$('[data-plandone]', day), dn = boxes.filter((b) => b.checked).length;
+    $('[data-daycount]', day).textContent = `${dn === boxes.length ? '✓ ' : ''}${dn}/${boxes.length}`;
+    const all = $$('#plan-box [data-plandone]'), done = all.filter((b) => b.checked).length;
+    $('#planBarFill').style.width = `${(100 * done) / all.length}%`;
+    $('#planCount').textContent = t('{d} de {n} mapas jugados', { d: done, n: all.length });
+    if (done === all.length) renderPlan(); // aparece el "terminaste"
+  });
+
+  function renderPlanSetup() {
+    const box = $('#plan-box'), { mine } = myHist();
+    if (!planSetup?.picked) {
+      const sug = suggestFoci(mine), lv = planLevel(mine);
+      planSetup = { picked: sug.map((x) => x.id), why: Object.fromEntries(sug.map((x) => [x.id, x.why])), n: Math.min(30, mine.length), stars: lv.stars, bpm: lv.bpm, dt: lv.dt, from: lv.from };
+    }
+    const S = planSetup;
+    const intro = S.n
+      ? (Object.keys(S.why).length ? t('Mirando tus últimos {n} replays, te propongo practicar esto. Podés cambiarlo (hasta 3):', { n: S.n }) : t('Con tus replays todavía no alcanza para saber qué te falta: elegí hasta 3 cosas para practicar.'))
+      : t('Todavía no analizaste replays: elegí hasta 3 cosas para practicar (o analizá unos replays y te las propongo yo).');
+    box.innerHTML = `<div class="panel plansetup">
+      <p style="margin:0 0 12px;font-weight:700">${intro}</p>
+      ${S.n ? '' : `<p style="margin:0 0 14px"><a class="btn" href="#/analizar">${t('Analizar replay')}</a> <a class="btn" href="#/completo">${t('Análisis completo')}</a></p>`}
+      ${S.picked.some((id) => S.why[id]) ? `<ul class="planwhy">${S.picked.filter((id) => S.why[id]).map((id) => `<li><b>${esc(focusName(id))}</b> — ${esc(whyText(S.why[id]))}</li>`).join('')}</ul>` : ''}
+      <div class="planskills" id="planSkills">${SKILL_GROUPS.map(([g, ids]) => {
+        const ok = ids.filter((id) => L.FOCUS[id]);
+        return ok.length ? `<div class="g">${t(g)}</div><div class="seg">${ok.map((id) => `<button type="button" class="btn${S.picked.includes(id) ? ' on' : ''}" data-pskill="${id}" title="${esc(t(L.FOCUS[id].label))}">${S.why[id] ? '★ ' : ''}${esc(focusName(id))}</button>`).join('')}</div>` : '';
+      }).join('')}</div>
+      <div class="searchbar skillbar planlevel">
+        <span class="lbl">${t('Tu nivel:')}</span>
+        <label for="planStars">★</label><input id="planStars" type="number" step="any" min="0" max="12" value="${f1(S.stars)}">
+        <label for="planBpm">BPM</label><input id="planBpm" type="number" step="1" min="60" max="400" value="${Math.round(S.bpm)}">
+        <div class="seg" id="planMods" role="group" aria-label="Mods"><button type="button" class="btn${S.dt ? '' : ' on'}" data-pmod="nm">${t('Sin mods')}</button><button type="button" class="btn${S.dt ? ' on' : ''}" data-pmod="dt">DT</button></div>
+        <span class="sep"></span>
+        <button class="btn pri" id="planGo"${S.picked.length ? '' : ' disabled'}>${t('Armar mi plan de la semana')}</button>
+        ${plan ? `<button class="btn" id="planBack">${t('Volver a mi plan')}</button>` : ''}
+      </div>
+      <div class="hint">${S.from === 'level' ? (S.dt ? t('Tu nivel sale de lo último que analizaste (con DT). Cambialo si querés.') : t('Tu nivel sale de lo último que analizaste. Cambialo si querés.'))
+        : S.from === 'hist' ? t('Tu nivel sale de las estrellas de tus replays. Cambialo si querés.') : t('Poné tus estrellas y BPM de siempre (o analizá un replay y se completan solos).')}</div>
+    </div>`;
+    const readLevel = () => { S.stars = Number($('#planStars').value) || S.stars; S.bpm = Number($('#planBpm').value) || S.bpm; };
+    $('#planSkills').onclick = (e) => {
+      const b = e.target.closest('[data-pskill]'); if (!b) return;
+      const id = b.dataset.pskill;
+      readLevel();
+      if (S.picked.includes(id)) S.picked = S.picked.filter((x) => x !== id);
+      else { S.picked.push(id); if (S.picked.length > PLAN_MAX) S.picked.shift(); }
+      renderPlanSetup();
+    };
+    $('#planMods').onclick = (e) => {
+      const b = e.target.closest('[data-pmod]'); if (!b) return;
+      readLevel();
+      S.dt = b.dataset.pmod === 'dt';
+      $$('#planMods [data-pmod]').forEach((x) => x.classList.toggle('on', x === b));
+    };
+    if ($('#planBack')) $('#planBack').onclick = () => { planSetup = null; renderPlan(); };
+    $('#planGo').onclick = async () => {
+      readLevel();
+      const go = $('#planGo');
+      go.disabled = true; go.textContent = t('Cargando la base de mapas…');
+      const db = await loadDb();
+      plan = buildPlan(db, S.picked.slice(0, PLAN_MAX), Object.fromEntries(S.picked.filter((id) => S.why[id]).map((id) => [id, S.why[id]])), { stars: S.stars, bpm: S.bpm, dt: S.dt });
+      savePlan();
+      planSetup = null;
+      renderPlan();
+      window.scrollTo({ top: $('#sub-plan').offsetTop - 80, behavior: 'smooth' });
+    };
   }
 
   function addRef(m) {

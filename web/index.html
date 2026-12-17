@@ -142,11 +142,12 @@
     </section>
   </div>
 
-  <!-- MAPAS: por habilidad (#/habilidad) y parecidos (#/parecidos) -->
+  <!-- MAPAS: por habilidad (#/habilidad), parecidos (#/parecidos) y plan de práctica (#/plan) -->
   <div id="view-mapas" class="view" hidden>
     <div class="seg subtabs" id="mapTabs">
       <a class="btn" href="#/habilidad" data-sub="habilidad" data-t>Por habilidad</a>
       <a class="btn" href="#/parecidos" data-sub="parecidos" data-t>Parecidos</a>
+      <a class="btn" href="#/plan" data-sub="plan" data-t>Plan de práctica</a>
     </div>
     <section id="sub-habilidad" hidden>
       <h2 data-t>Buscar por habilidad <small>mapas para entrenar algo puntual, a tu nivel</small></h2>
@@ -181,6 +182,10 @@
         <input id="pText" data-t-attr="placeholder" placeholder="Filtrá por artista, título, mapper o dificultad…" autocomplete="off">
       </div>
       <div id="p-result"></div>
+    </section>
+    <section id="sub-plan" class="plansec" hidden>
+      <h2 data-t>Plan de práctica <small>una semana de mapas para lo que te falta</small></h2>
+      <div id="plan-box"></div>
     </section>
   </div>
 </main>

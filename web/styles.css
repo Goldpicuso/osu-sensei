@@ -525,3 +525,27 @@ html.intro-on { overflow: hidden; }
 .linkbtn:hover { color: var(--text); }
 .vsavg { margin: 12px 4px 0; font-weight: 700; color: var(--muted); font-size: 15px; }
 .vsavg span { color: var(--text); }
+/* plan de práctica (#/plan) */
+.plansec { margin-top: 18px; }
+.plancard .planhead { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; justify-content: space-between; }
+.plancard .planhead b { font-size: 18px; font-weight: 900; }
+.planmeta { font-size: 13px; font-weight: 700; margin-top: 4px; }
+.planbar { height: 8px; border-radius: 99px; background: var(--card); margin-top: 14px; overflow: hidden; }
+.planbar i { display: block; height: 100%; background: var(--pink); border-radius: 99px; transition: width .3s var(--ease); }
+.planwhy { margin: 12px 0 0; padding-left: 18px; font-size: 14px; color: var(--muted); display: grid; gap: 4px; }
+.planwhy b { color: var(--text); }
+.planhow { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
+.plansince { margin-top: 10px; font-weight: 700; font-size: 14px; color: var(--muted); }
+.plandone { font-weight: 900; color: var(--ok); margin: 12px 0 0; }
+.planskills { display: grid; gap: 8px; margin: 14px 0; }
+.planskills .g { color: var(--muted); font-weight: 900; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+.planskills .seg { gap: 6px; flex-wrap: wrap; }
+.planskills .seg .btn { padding: 6px 12px; font-size: 13px; }
+.planlevel { margin-top: 4px; }
+.planitem { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.planitem .plancheck { padding: 0 2px; font-size: 13px; }
+.planitem.done .map { opacity: .5; }
+.planitem .role { font-weight: 900; text-transform: uppercase; font-size: 11px; letter-spacing: .05em; padding: 2px 7px; border-radius: 6px; background: var(--card); }
+.planitem .role-warm { color: var(--great); }
+.planitem .role-focus { color: var(--pink); }
+.planitem .role-push { color: var(--meh); }

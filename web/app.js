@@ -354,7 +354,7 @@
       const k = histKey(rep);
       if (have.has(k)) continue;
       have.add(k); added++;
-      h.push({ k, d: +new Date(rep.score.info.date) || Date.now(), md5: A.md5, id: A.map.beatmapId ?? null, st: r1(A.map.stars), mods: A.map.mods, acc: r1(A.score.accuracy * 100), mi: A.score.misses, p: rep.player, s: skillScores(A), w: [...new Set((A.findings ?? []).map((f) => f.id).filter((id) => id && L.FOCUS[id]))] });
+      h.push({ k, d: +new Date(rep.score.info.date) || Date.now(), md5: A.md5, id: A.map.beatmapId ?? null, st: r1(A.map.stars), mods: A.map.mods, acc: r1(A.score.accuracy * 100), mi: A.score.misses, c: A.score.maxCombo, fc: A.score.fullCombo, ...(A.score.failedAt != null ? { f: 1 } : {}), p: rep.player, s: skillScores(A), w: [...new Set((A.findings ?? []).map((f) => f.id).filter((id) => id && L.FOCUS[id]))] });
     }
     if (!added) return;
     h.sort((a, b) => a.d - b.d);
@@ -1857,6 +1857,122 @@
     return { parts, n: after.length };
   }
 
+  // ---------- intentos de cada mapa del plan ----------
+  // Salen solos de "Tu progreso" (cada replay que analizás, desde el día que empezaste el plan), más los que anota
+  // la app de escritorio al terminar un mapa del plan y los que anotás a mano (plan.tries[md5]: { d, acc, mi, m:1 }).
+  const dayStart = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return +x; };
+  function triesOf(p, mine, md5) {
+    const from = dayStart(p.start), seen = new Set(), out = [];
+    for (const e of mine) if (e.md5 === md5 && e.d >= from && e.acc != null) { seen.add(e.k); out.push({ d: e.d, acc: e.acc, mi: e.mi, c: e.c, f: e.f }); }
+    for (const x of p.tries?.[md5] ?? []) if (!x.k || !seen.has(x.k)) out.push(x);
+    return out.sort((a, b) => a.d - b.d);
+  }
+  // first: tu primer intento (aunque haya sido fail). best: el mejor de los que pasaste (si no pasaste ninguno, de todos).
+  // d: cuánto mejoraste (el mejor contra el primero); si el mejor fue el primero, el último contra el primero (rojo si bajó).
+  function trySum(tr) {
+    if (!tr.length) return { n: 0 };
+    const pass = tr.filter((x) => !x.f), pool = pass.length ? pass : tr;
+    const first = tr[0], last = tr.at(-1), best = pool.reduce((a, b) => (b.acc > a.acc ? b : a));
+    const d = tr.length < 2 ? null : r1((best === first ? last.acc : best.acc) - first.acc);
+    return { n: tr.length, passed: pass.length > 0, first, last, best, d, man: tr.filter((x) => x.m).length };
+  }
+  const pts = (d) => (d > 0 ? `+${d.toFixed(1)}%` : d < 0 ? `−${(-d).toFixed(1)}%` : '±0%');
+  const dCls = (d) => (d >= 0.5 ? 'up' : d <= -0.5 ? 'down' : 'flat');
+  // Línea chiquita con un punto por intento (hueco: anotado a mano; rojo: fail).
+  function trySpark(tr) {
+    const W = 92, H = 24, pad = 5, accs = tr.map((x) => x.acc);
+    let lo = Math.min(...accs), hi = Math.max(...accs);
+    if (hi - lo < 2) { const mid = (hi + lo) / 2; lo = mid - 1; hi = mid + 1; }
+    const x = (i) => (tr.length === 1 ? W / 2 : pad + (i * (W - 2 * pad)) / (tr.length - 1));
+    const y = (v) => pad + ((hi - v) * (H - 2 * pad)) / (hi - lo);
+    const line = tr.length > 1 ? `<path d="${tr.map((t2, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(t2.acc).toFixed(1)}`).join('')}" fill="none" stroke="#ff66aa66" stroke-width="1.5" stroke-linejoin="round"/>` : '';
+    const lang = window.I18N.lang;
+    const dots = tr.map((t2, i) => {
+      const tip = `${new Date(t2.d).toLocaleDateString(lang, { day: 'numeric', month: 'short' })}: ${f2(t2.acc)}%${t2.mi != null ? ` · ${t2.mi}✕` : ''}${t2.f ? ` · ${t('fail')}` : ''}${t2.m ? ` · ${t('a mano')}` : ''}`;
+      const col = t2.f ? 'var(--miss)' : 'var(--pink)', r = i === tr.length - 1 ? 3.6 : 2.8;
+      return `<circle cx="${x(i).toFixed(1)}" cy="${y(t2.acc).toFixed(1)}" r="${r}" fill="${t2.m ? 'var(--card)' : col}" stroke="${col}" stroke-width="1.5"><title>${esc(tip)}</title></circle>`;
+    }).join('');
+    return `<svg class="tryspark" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" aria-hidden="true">${line}${dots}</svg>`;
+  }
+  function tryBoxHtml(p, mine, md5) {
+    const tr = triesOf(p, mine, md5), s = trySum(tr);
+    const add = `<button type="button" class="tryadd" data-tryadd="${esc(md5)}">${t('+ anotar intento')}</button>`;
+    if (!tr.length) return `<div class="tryrow none"><span>${t('Sin intentos todavía: analizá el replay o anotalo')}</span>${add}</div>`;
+    const line = (tr.length === 1 ? t('1 intento · {a}%', { a: f1(s.best.acc) })
+      : s.best === s.first ? t('{n} intentos · mejor {a}% · último {b}%', { n: tr.length, a: f1(s.best.acc), b: f1(s.last.acc) })
+      : t('{n} intentos · mejor {a}% (antes {b}%)', { n: tr.length, a: f1(s.best.acc), b: f1(s.first.acc) }))
+      + (s.passed ? '' : ` · <span class="tryfail">${t('todavía sin pasarlo')}</span>`);
+    const tick = s.passed && !p.done[md5] ? `<button type="button" class="trytick" data-trytick="${esc(md5)}">${t('✓ Ya lo jugaste: tildarlo')}</button>` : '';
+    return `<div class="tryrow">${trySpark(tr)}${s.best ? `<span class="trybest" title="${esc(t('tu mejor precisión en este mapa'))}">${f1(s.best.acc)}%</span>` : ''}${s.d != null ? `<span class="trydelta ${dCls(s.d)}">${pts(s.d)}</span>` : ''}${add}</div>
+      <div class="tryline">${line}${s.man ? ` · <span class="tryman">${t('{n} a mano', { n: s.man })}</span>` : ''}</div>${tick}`;
+  }
+  // Informe de la semana: cuántos mapas jugaste, cuánto mejoraste en promedio y en qué mapa más.
+  function planReportHtml(p, mine, db) {
+    const all = p.days.flatMap((d) => d.maps.map((x) => x.md5));
+    const sums = all.map((md5) => ({ md5, s: trySum(triesOf(p, mine, md5)) })).filter((x) => x.s.n);
+    if (!sums.length) return '';
+    const imp = sums.filter((x) => x.s.d != null);
+    const avgD = imp.length ? r1(avg(imp.map((x) => x.s.d))) : null;
+    const top = imp.filter((x) => x.s.d > 0).sort((a, b) => b.s.d - a.s.d)[0];
+    const tm = top && db?.byMd5.get(top.md5);
+    return `<div class="planreport">
+      <div class="prh">${t('Informe de la semana')}</div>
+      <div class="prt"><span>${t('Mapas jugados')}</span><b>${sums.length}<small> / ${all.length}</small></b></div>
+      <div class="prt"><span>${t('Mejora promedio')}</span>${avgD != null ? `<b class="${dCls(avgD)}">${pts(avgD)}</b>` : `<b class="flat" title="${esc(t('jugá un mapa dos veces para ver cuánto mejoraste'))}">—</b>`}</div>
+      <div class="prt"><span>${t('Lo que más mejoró')}</span>${top ? `<b class="prmap" title="${esc(tm ? `${tm.artist} - ${tm.title} [${tm.version}]` : '')}"><span>${esc(tm ? tm.title : '?')}</span><i class="up">${pts(top.s.d)}</i></b>` : '<b class="flat">—</b>'}</div>
+    </div>`;
+  }
+  // Redibuja los intentos de un mapa y el informe sin tocar el resto de la página.
+  function refreshTries(md5) {
+    if (!plan) return;
+    const { mine } = myHist();
+    for (const box of $$(`[data-trybox="${CSS.escape(md5)}"]`)) box.innerHTML = tryBoxHtml(plan, mine, md5);
+    const rep = $('#planReport');
+    if (rep) rep.innerHTML = planReportHtml(plan, mine, planDb);
+  }
+  let planDb = null;
+  const inPlan = (md5) => !!plan?.days.some((d) => d.maps.some((x) => x.md5 === md5));
+  function addPlanTry(md5, x) {
+    plan.tries ??= {};
+    (plan.tries[md5] ??= []).push(x);
+    savePlan();
+    refreshTries(md5);
+  }
+  document.addEventListener('click', (e) => {
+    const add = e.target.closest('[data-tryadd]');
+    if (add && plan) {
+      const md5 = add.dataset.tryadd, box = add.closest('[data-trybox]');
+      if ($('.tryform', box)) { $('.tryform', box).remove(); return; }
+      const man = plan.tries?.[md5]?.some((x) => x.m);
+      box.insertAdjacentHTML('beforeend', `<form class="tryform">
+        <label>${t('Precisión')} <input type="number" name="acc" step="0.01" min="0" max="100" placeholder="95.20" required inputmode="decimal"> %</label>
+        <label>${t('Misses')} <input type="number" name="mi" step="1" min="0" placeholder="${t('opcional')}" inputmode="numeric"></label>
+        <button class="btn pri" type="submit">${t('Guardar')}</button>
+        ${man ? `<button type="button" class="tryundo">${t('borrar el último anotado a mano')}</button>` : ''}
+      </form>`);
+      const f = $('.tryform', box);
+      f.acc.focus();
+      f.onsubmit = (ev) => {
+        ev.preventDefault();
+        const acc = Number(String(f.acc.value).replace(',', '.')), mi = f.mi.value === '' ? null : Math.max(0, Math.round(Number(f.mi.value)));
+        if (!(acc > 0 && acc <= 100)) { f.acc.focus(); return; }
+        addPlanTry(md5, { d: Date.now(), acc: r1(acc), ...(mi != null && !Number.isNaN(mi) ? { mi } : {}), m: 1 });
+      };
+      if ($('.tryundo', f)) $('.tryundo', f).onclick = () => {
+        const arr = plan.tries[md5], i = arr.map((x) => !!x.m).lastIndexOf(true);
+        if (i >= 0) arr.splice(i, 1);
+        savePlan(); refreshTries(md5);
+      };
+      return;
+    }
+    const tick = e.target.closest('[data-trytick]');
+    if (tick && plan) {
+      const cb = $(`[data-plandone="${CSS.escape(tick.dataset.trytick)}"]`);
+      if (cb && !cb.checked) { cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true })); }
+      tick.remove();
+    }
+  });
+
   // fresh: al entrar a la pestaña se muestra tu plan, o se vuelven a calcular las sugerencias (pudiste analizar más replays).
   async function renderPlan(fresh = false) {
     const box = $('#plan-box');
@@ -1867,6 +1983,7 @@
     const db = await loadDb();
     if (!plan || planSetup) return renderPlan(); // cambiaste algo mientras cargaba
     const p = plan, { mine } = myHist();
+    planDb = db;
     const mapOf = (md5) => { const m = db.byMd5.get(md5); return !m ? null : p.level.dt ? (m.pp?.dt?.stars ? dtMap(m) : null) : m; };
     const total = p.days.reduce((s, d) => s + d.maps.length, 0), done = p.days.reduce((s, d) => s + d.maps.filter((x) => p.done[x.md5]).length, 0);
     const since = planSince(mine, p);
@@ -1885,6 +2002,7 @@
       <div class="plansince">${since.parts.length
         ? `${t('Desde que empezaste el plan ({n} replays):', { n: since.n })} ${since.parts.map((x) => `<span>${esc(skName(x.id).toLowerCase())} <b style="color:${col(x.d)}">${signed(x.d)}</b></span>`).join(', ')}`
         : t('Analizá replays mientras seguís el plan y acá vas a ver si mejora lo que estás practicando.')}</div>
+      <div id="planReport">${planReportHtml(p, mine, db)}</div>
       ${done === total && total ? `<p class="plandone">🎉 ${t('¡Terminaste el plan! Analizá un par de replays para ver cómo te fue y armá el siguiente.')}</p>`
         : ago >= 7 ? `<p class="muted" style="font-weight:700">${t('Ya pasó una semana: si querés, armá otro plan con lo que te falta ahora.')}</p>` : ''}
     </div>
@@ -1896,7 +2014,8 @@
           ${maps.length ? `<button class="btn" style="margin-left:auto;padding:5px 10px;font-size:13px" data-packall>${t('+ agregar la sesión al pack')}</button>` : ''}</div>
         ${maps.length ? `<div class="maps">${maps.map((x) => `<div class="planitem${p.done[x.md5] ? ' done' : ''}">
           <label class="check plancheck"><input type="checkbox" data-plandone="${esc(x.md5)}"${p.done[x.md5] ? ' checked' : ''}> <span class="role role-${x.r}">${t(PLAN_ROLES[x.r])}</span> <span>${t('jugado')}</span></label>
-          ${mapCard({ ...x.m, owned: db.owned.has(x.md5) }, { ppKey: x.m.dt ? 'dt' : 'nm' })}</div>`).join('')}</div>`
+          ${mapCard({ ...x.m, owned: db.owned.has(x.md5) }, { ppKey: x.m.dt ? 'dt' : 'nm' })}
+          <div class="trybox" data-trybox="${esc(x.md5)}">${tryBoxHtml(p, mine, x.md5)}</div></div>`).join('')}</div>`
           : `<div class="empty">${t('No encontré mapas para esta sesión a tu nivel. Probá armar otro plan con otro nivel.')}</div>`}
       </div>`;
     }).join('')}`;
@@ -1909,6 +2028,7 @@
     if (cb.checked) plan.done[cb.dataset.plandone] = Date.now(); else delete plan.done[cb.dataset.plandone];
     savePlan();
     cb.closest('.planitem').classList.toggle('done', cb.checked);
+    refreshTries(cb.dataset.plandone); // aparece o se va el "tildarlo"
     const day = cb.closest('.planday'), boxes = $$('[data-plandone]', day), dn = boxes.filter((b) => b.checked).length;
     $('[data-daycount]', day).textContent = `${dn === boxes.length ? '✓ ' : ''}${dn}/${boxes.length}`;
     const all = $$('#plan-box [data-plandone]'), done = all.filter((b) => b.checked).length;
@@ -2610,12 +2730,19 @@
     const rep = await L.readReplay(bytes);
     if (rep.ruleset !== 0) return; // solo osu!standard
     const info = rep.score.info;
+    // Un mapa de tu plan: el intento se anota solo (si después lo analizás, cuenta una sola vez).
+    const forPlan = inPlan(rep.md5) && info.accuracy != null;
+    if (forPlan) {
+      const k = histKey(rep);
+      if (!plan.tries?.[rep.md5]?.some((x) => x.k === k)) addPlanTry(rep.md5, { k, d: +new Date(info.date) || Date.now(), acc: r1(info.accuracy * 100), mi: info.countMiss ?? 0, c: info.maxCombo ?? 0 });
+    }
     $('#playCard')?.remove();
     document.body.insertAdjacentHTML('beforeend', `<div id="playCard" class="playcard">
       <button class="x" title="${t('Cerrar')}">✕</button>
       <small>${t('Terminaste un mapa')}</small>
       <b>${esc(r.name)}</b>
       <span>${f2((info.accuracy ?? 0) * 100)}% · ${info.countMiss ?? 0}✕ · ${info.maxCombo ?? 0}x</span>
+      ${forPlan ? `<a class="planmark" href="#/plan">${t('✓ Anotado en tu plan de práctica')}</a>` : ''}
       <button class="btn pri go">${t('Ver qué fallé')}</button>
       <p class="fyi">${t('💡 Esto aparece solo cuando terminás un mapa. Si fallás, guardá el replay desde la pantalla de fail y abrilo en Analizar replay.')}</p></div>`);
     const card = $('#playCard');

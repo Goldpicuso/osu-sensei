@@ -6,7 +6,7 @@
 //    Los qualified/pending que ya no están en ninguna lista (pasaron a graveyard) se sacan de la base.
 // Se puede cortar con Ctrl+C y volver a correr: sigue donde quedó.
 //
-// Uso: node tools/fetch-ranked.js [--min 3.5] [--max 99] [--limit 100] [--cache carpeta]
+// Uso: node tools/fetch-ranked.js [--min 1.5] [--max 99] [--limit 100] [--cache carpeta]
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import { pathToFileURL } from 'node:url';
@@ -16,7 +16,7 @@ import { api, downloadOsuMd5 } from '../src/osuApi.js';
 import { fingerprint } from '../src/fingerprint.js';
 
 const args = Object.fromEntries(process.argv.slice(2).join(' ').split('--').filter(Boolean).map((a) => a.trim().split(/\s+/)));
-const MIN = Number(args.min ?? 3.5), MAX = Number(args.max ?? 99), LIMIT = Number(args.limit ?? Infinity);
+const MIN = Number(args.min ?? 1.5), MAX = Number(args.max ?? 99), LIMIT = Number(args.limit ?? Infinity);
 
 const CACHE = args.cache ? pathToFileURL(resolve(args.cache) + '/') : new URL('../cache/', import.meta.url);
 const LIST = new URL('ranked-list.json', CACHE);

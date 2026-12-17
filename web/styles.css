@@ -549,3 +549,11 @@ html.intro-on { overflow: hidden; }
 .planitem .role-warm { color: var(--great); }
 .planitem .role-focus { color: var(--pink); }
 .planitem .role-push { color: var(--meh); }
+/* empezando (#/empezar) */
+.startsteps { margin-bottom: 14px; gap: 6px; }
+.startsteps .btn small { color: var(--muted); font-weight: 700; margin-left: 4px; }
+.startcard h3 { margin: 0; font-size: 19px; font-weight: 900; }
+.starttips { margin: 10px 0 0; padding-left: 18px; display: grid; gap: 4px; font-size: 14px; }
+.startmaps { margin-top: 18px; }
+.starthint { margin-top: 16px; font-weight: 700; }
+.starthint a { color: var(--pink); }

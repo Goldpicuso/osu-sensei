@@ -1,7 +1,8 @@
 // Actualización automática de la base publicada (la corre GitHub Actions: .github/workflows/update-maps.yml).
 // No necesita cache/: parte de la base que ya está publicada en la página y le suma solo lo nuevo.
 //   1) Baja data/maps.json y los archivos de la página publicada (así no pisa el código con uno viejo).
-//   2) Pregunta a la API de osu!: ranked recientes, loved, qualified y pending (de 3.5★ para arriba).
+//   2) Pregunta a la API de osu!: ranked recientes, loved, qualified y pending (de 1.5★ para arriba: los de menos
+//      de 3.5★ son para los que recién empiezan, modo "Empezando" en Mapas).
 //      Si el rango de estrellas cambió (ej. antes era 4.5★–8★), recorre los ranked de todos los años en las partes
 //      nuevas del rango y los va sumando de a --max-new por corrida, hasta completarlos.
 //   3) Baja los .osu nuevos o cambiados (qualified/pending editados), calcula huella y pp.
@@ -11,7 +12,7 @@
 //   3b) Pide los tags de osu! (votados por jugadores) de a poco: primero los sets que nunca se pidieron,
 //      después los que hace más de 30 días que no se actualizan (--max-tags pedidos por corrida).
 //
-// Uso: node tools/update-maps.js <url de la página> [--max-new 2500] [--max-tags 1500] [--min 3.5] [--max 99] [--out dist]
+// Uso: node tools/update-maps.js <url de la página> [--max-new 2500] [--max-tags 1500] [--min 1.5] [--max 99] [--out dist]
 // Necesita OSU_CLIENT_ID y OSU_CLIENT_SECRET (variables de entorno o .env).
 import { writeFile, mkdir, rm, appendFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
@@ -25,7 +26,7 @@ import { toRow, makeData, splitData, loadParts, FIELDS, SITE_FILES, HEADERS } fr
 const argv = process.argv.slice(2);
 const site = (argv.find((a) => /^https?:/.test(a)) || 'https://osu-coach.osucoach.workers.dev').replace(/\/$/, '');
 const opt = (k, d) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
-const MIN = Number(opt('min', 3.5)), MAX = Number(opt('max', 99)), MAX_NEW = Number(opt('max-new', 2500)), MAX_TAGS = Number(opt('max-tags', 1500));
+const MIN = Number(opt('min', 1.5)), MAX = Number(opt('max', 99)), MAX_NEW = Number(opt('max-new', 2500)), MAX_TAGS = Number(opt('max-tags', 1500));
 const dist = pathToFileURL(resolve(opt('out', 'dist')) + '/');
 const VOLATILE = new Set(['qualified', 'pending', 'wip']);
 const t0 = Date.now();

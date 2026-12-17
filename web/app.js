@@ -90,6 +90,14 @@
     }
   }
   const STABLE = new Set(['ranked', 'approved', 'loved']);
+  // Menos de 3.5★: mapas para los que recién empiezan (modo "Empezando"). Se comparan entre ellos.
+  const LOW = 3.5;
+  const isLow = (m) => (m.nm ?? m).stars < LOW;
+  // Percentil de cada rasgo, aparte para los mapas fáciles y para el resto: "más streams que el 90%" de los de su grupo.
+  function bandPct(list) {
+    const lo = list.filter(isLow), hi = list.filter((m) => !isLow(m));
+    return new Map([...(hi.length ? L.buildPercentiles(hi) : []), ...(lo.length ? L.buildPercentiles(lo) : [])]);
+  }
   // local: hay acceso a tu carpeta de osu! (serve.js o la app de escritorio). desktop: es la app de escritorio,
   // que usa la base publicada y los servidores publicados para lo que no está en tu PC.
   const state = { local: false, desktop: false, online: false, db: null, beatmaps: new Map(), viewer: null, viewerCtl: null, replays: new Map() };
@@ -101,8 +109,13 @@
     } catch { state.local = false; state.desktop = false; state.online = false; }
   }
 
-  async function loadDb() {
-    if (state.db) return state.db;
+  // Una sola descarga aunque la pidan varias partes a la vez (Mapas, Plan, Empezando); si falla, se puede volver a pedir.
+  let dbLoading = null;
+  function loadDb() {
+    if (state.db) return Promise.resolve(state.db);
+    return (dbLoading ??= loadDbOnce().finally(() => { dbLoading = null; }));
+  }
+  async function loadDbOnce() {
     let ranked, localOnly = [], tagNames = {};
     if (state.local && !state.desktop) {
       const j = await (await fetch(apiUrl('maps'))).json();
@@ -128,7 +141,10 @@
     const owned = new Set(all.filter((m) => m.owned).map((m) => m.md5));
     const byMd5 = new Map(all.map((m) => [m.md5, m]));
     const byId = new Map(all.filter((m) => m.beatmapId).map((m) => [m.beatmapId, m]));
-    state.db = { ranked, all, recDb, owned, byMd5, byId, tagNames, pct: L.buildPercentiles(recDb) };
+    // main: los mapas de 3.5★ para arriba (lo que tenía la base antes de sumar los de principiantes). Los promedios y
+    // las comparaciones ("tu top tiene mucho de…", parecidos) se siguen haciendo con esos, así no cambian para nadie.
+    const main = recDb.filter((m) => !isLow(m)), low = recDb.filter(isLow);
+    state.db = { ranked, all, recDb, main: main.length ? main : recDb, low, owned, byMd5, byId, tagNames, pct: bandPct(recDb) };
     return state.db;
   }
 
@@ -150,14 +166,16 @@
       history.replaceState(null, '', `#/${sub}`);
       tab = sub;
     }
-    const sub = tab === 'habilidad' || tab === 'parecidos' || tab === 'plan' ? tab : null;
+    const sub = ['habilidad', 'parecidos', 'plan', 'empezar'].includes(tab) ? tab : null;
     if (sub) {
       tab = 'mapas';
       $$('#mapTabs [data-sub]').forEach((a) => a.classList.toggle('on', a.dataset.sub === sub));
       $('#sub-habilidad').hidden = sub !== 'habilidad';
       $('#sub-parecidos').hidden = sub !== 'parecidos';
       $('#sub-plan').hidden = sub !== 'plan';
+      $('#sub-empezar').hidden = sub !== 'empezar';
       if (sub === 'plan') renderPlan(true);
+      if (sub === 'empezar') renderStart(true);
     }
     $$('.view').forEach((v) => (v.hidden = v.id !== `view-${tab}`));
     $$('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
@@ -923,7 +941,7 @@
   // Base de mapas "con DT" (se arma una sola vez, la primera vez que hace falta).
   function poolFor(db, dt) {
     if (!dt) return { recDb: db.recDb, pct: db.pct };
-    if (!db.dt) { const recDb = db.recDb.filter((m) => m.pp?.dt?.stars).map(dtMap); db.dt = { recDb, pct: L.buildPercentiles(recDb) }; }
+    if (!db.dt) { const recDb = db.recDb.filter((m) => m.pp?.dt?.stars).map(dtMap); db.dt = { recDb, pct: bandPct(recDb) }; }
     return db.dt;
   }
 
@@ -1438,8 +1456,9 @@
     $('#p-result').innerHTML = `<div class="muted" style="font-weight:700;margin:4px 0 12px">${t('Cargando la base de mapas…')}</div>${skeletonCards(6)}`;
     const db = await loadDb();
     similarState.pool = db.ranked.length ? db.all : db.all;
-    similarState.scales = L.buildScales(similarState.pool);
-    similarState.means = L.featureMeans(similarState.pool);
+    const base = similarState.pool.filter((m) => !isLow(m)); // escalas de siempre (3.5★+), así los parecidos no cambian
+    similarState.scales = L.buildScales(base.length ? base : similarState.pool);
+    similarState.means = L.featureMeans(base.length ? base : similarState.pool);
     // buscador
     const input = $('#pInput'), sug = $('#pSuggest');
     const nameOf = (m) => `${m.artist} - ${m.title} [${m.version}]`;
@@ -1552,7 +1571,7 @@
       const level = { stars: Number(stars.value) || 4.5, bpm: Number(bpm.value) || 180 };
       const weak = [{ id: sel.value, weight: 1, count: 1, findings: [] }];
       const filtered = Object.keys(skillFilters).length > 0;
-      $('#k-result').innerHTML = recSections(recs(db, weak, level, [], false, filtered ? skillFilterOk : null, skillDT), t('Para practicar'), t('un poco más fácil que tu nivel: así se entrena mejor'),
+      $('#k-result').innerHTML = (!skillDT && level.stars < LOW ? startHint() : '') + recSections(recs(db, weak, level, [], false, filtered ? skillFilterOk : null, skillDT), t('Para practicar'), t('un poco más fácil que tu nivel: así se entrena mejor'),
         filtered ? t('Ningún mapa cumple esos filtros. Probá abrir un poco los rangos.') : undefined);
     };
     if (skillPending) $('#kForm').requestSubmit(); // lo tocaste mientras cargaba: se busca ahora
@@ -1781,6 +1800,101 @@
     };
   }
 
+  // ---------- empezando (#/empezar): un camino por escalones para los que recién arrancan ----------
+  // 4 escalones de dificultad (≈2★ → 3.5★). En cada uno: mapas ranked populares, cortos, de BPM tranquilo y sin
+  // streams ni sliders raros, y consejos básicos. Tildás los que pasaste; con 3 pasados subís al siguiente.
+  const START_KEY = 'osu-coach-start', START_NEED = 3, START_PAGE = 6;
+  const START_STEPS = [
+    { lo: 1.5, hi: 2.25, label: '≈2★', tips: ['Primero apuntá a terminar el mapa: la precisión viene después.', 'Tocá cuando el círculo de afuera se cierra sobre la nota: seguí la música, no solo lo que ves.', 'Si el cursor se te escapa, bajá la sensibilidad del mouse o de la tableta.'] },
+    { lo: 2.25, hi: 2.75, label: '≈2.5★', tips: ['En los sliders, mantené apretado hasta el final y seguí la pelotita.', 'Usá dos teclas (o tecla y click) alternando: cansa menos que una sola.', 'Si siempre fallás en la misma parte, repetí el mapa: practicar lo difícil es la idea.'] },
+    { lo: 2.75, hi: 3.25, label: '≈3★', tips: ['Aparecen saltos más largos: mové el brazo, no solo la muñeca.', 'Mirá la nota que viene, no la que estás tocando.', 'Ahora sí, cuidá la precisión: apuntá a 90% o más.'] },
+    { lo: 3.25, hi: 3.75, label: '≈3.5★', tips: ['Aparecen ráfagas cortas de notas (bursts): alterná las teclas sin apurarte.', 'Jugá algunos mapas un poco más largos para ganar aguante.', 'Cuando estos te salgan, analizá tus replays: osu!sensei te dice qué practicar.'] },
+  ];
+  let startSt = null;
+  try { startSt = JSON.parse(localStorage.getItem(START_KEY) || 'null'); } catch { startSt = null; }
+  if (!startSt || typeof startSt !== 'object') startSt = null;
+  const saveStart = () => { try { localStorage.setItem(START_KEY, JSON.stringify(startSt)); } catch { /* sin lugar */ } };
+  let startShown = 0; // cuántos mapas del escalón hay en pantalla (con "Mostrar más" suben)
+
+  // Mapas del escalón, de más a menos recomendable para alguien que empieza.
+  function startMaps(db, step) {
+    const pct = db.pct, fbPlayed = new Set(Object.entries(feedback).filter(([, f]) => f.k === 'played').map(([k]) => k));
+    const g = (x, s) => Math.exp(-(x * x) / (2 * s * s));
+    const scored = [];
+    for (const m of db.recDb) {
+      if (m.stars < step.lo || m.stars >= step.hi) continue;
+      if (m.status && m.status !== 'ranked' && m.status !== 'approved') continue; // loved puede ser cualquier cosa
+      if (m.length < 45 || m.length > 200 || m.bpm > 200 || fbPlayed.has(m.md5)) continue;
+      const p = pct.get(m) ?? {};
+      const pop = Math.min(1, Math.log10(1 + (m.playcount ?? 0)) / 7);
+      const calm = (1 - 0.5 * (p.streams ?? 0)) * (1 - 0.3 * (p.svVariety ?? 0)) * (1 - 0.3 * (p.bigJumps ?? 0)) * (1 - 0.2 * (p.rhythm ?? 0));
+      scored.push({ m, s: pop * calm * g((m.length - 100) / 60, 1) * g((m.bpm - 150) / 40, 1) });
+    }
+    scored.sort((a, b) => b.s - a.s);
+    const out = [], sets = new Set();
+    for (const x of scored) { const k = x.m.setId ?? x.m.md5; if (sets.has(k)) continue; sets.add(k); out.push(x.m); }
+    return out;
+  }
+  const stepOf = (stars) => { const k = START_STEPS.findIndex((s) => stars < s.hi); return k < 0 ? START_STEPS.length - 1 : k; };
+  const passedIn = (db, i) => Object.keys(startSt.passed).filter((md5) => { const m = db.byMd5.get(md5); return m && m.stars >= START_STEPS[i].lo && m.stars < START_STEPS[i].hi; }).length;
+
+  async function renderStart(fresh = false) {
+    const box = $('#start-box');
+    if (!box) return;
+    if (fresh) startShown = START_PAGE;
+    if (!state.db) box.innerHTML = `<div class="muted" style="font-weight:700;margin:4px 0 12px">${t('Cargando la base de mapas…')}</div>${skeletonCards(4)}`;
+    const db = await loadDb();
+    if (!startSt) {
+      // Primera vez: arranca en el escalón de tu nivel, si ya analizaste algo.
+      let lv = null;
+      try { lv = JSON.parse(localStorage.getItem(LEVEL_KEY) || 'null'); } catch { lv = null; }
+      startSt = { step: lv?.stars && !lv.dt ? stepOf(lv.stars) : 0, passed: {} };
+    }
+    const i = Math.min(START_STEPS.length - 1, startSt.step | 0), step = START_STEPS[i];
+    const all = startMaps(db, step), shown = all.slice(0, startShown);
+    // Los que ya tildaste de este escalón quedan arriba, aunque no estén entre los primeros.
+    const extra = Object.keys(startSt.passed).map((md5) => db.byMd5.get(md5)).filter((m) => m && m.stars >= step.lo && m.stars < step.hi && !shown.includes(m));
+    const list = [...extra, ...shown];
+    const done = passedIn(db, i), ready = done >= START_NEED, last = i === START_STEPS.length - 1;
+    box.innerHTML = `<div class="seg startsteps" id="startSteps">${START_STEPS.map((s, k) => `<button class="btn${k === i ? ' on' : ''}" data-step="${k}">${passedIn(db, k) >= START_NEED ? '✓ ' : ''}${t('Escalón {n}', { n: k + 1 })} <small>${s.label}</small></button>`).join('')}</div>
+      <div class="panel startcard">
+        <h3>${t('Escalón {n}', { n: i + 1 })} · ${step.label}</h3>
+        <ul class="starttips">${step.tips.map((x) => `<li>${t(x)}</li>`).join('')}</ul>
+        <div class="planbar"><i style="width:${Math.min(100, (100 * done) / START_NEED)}%"></i></div>
+        <div class="muted planmeta">${t('Pasaste {d} de {n} mapas de este escalón', { d: Math.min(done, START_NEED), n: START_NEED })}</div>
+        ${ready ? `<p class="plandone">🎉 ${last ? t('¡Completaste el camino! Ya estás para las recomendaciones normales: probá Por habilidad o el Plan de práctica.') : t('¡Listo! Ya podés subir al escalón {n}.', { n: i + 2 })}
+          ${last ? ` <a class="btn pri" href="#/plan">${t('Plan de práctica')}</a>` : ` <button class="btn pri" id="startUp">${t('Subir de escalón')}</button>`}</p>` : ''}
+      </div>
+      ${list.length ? `<div class="maps startmaps">${list.map((m) => `<div class="planitem${startSt.passed[m.md5] ? ' done' : ''}">
+          <label class="check plancheck"><input type="checkbox" data-startpass="${esc(m.md5)}"${startSt.passed[m.md5] ? ' checked' : ''}> <span>${t('lo pasé')}</span></label>
+          ${mapCard({ ...m, owned: db.owned.has(m.md5) })}</div>`).join('')}</div>
+        ${all.length > startShown ? `<div class="more"><button class="btn" id="startMore">${t('Mostrar más')}</button></div>` : ''}`
+        : `<div class="empty">${db.low.length ? t('No encontré mapas para este escalón.') : t('Todavía estamos sumando a la base los mapas de esta dificultad: van apareciendo solos en las próximas horas.')}</div>`}`;
+    $('#startSteps').onclick = (e) => {
+      const b = e.target.closest('[data-step]'); if (!b) return;
+      startSt.step = Number(b.dataset.step); saveStart(); renderStart(true);
+    };
+    if ($('#startUp')) $('#startUp').onclick = () => {
+      // Tu nivel pasa a ser el de este escalón (si no tenías uno más alto): así Por habilidad y el Plan arrancan de ahí.
+      let lv = null;
+      try { lv = JSON.parse(localStorage.getItem(LEVEL_KEY) || 'null'); } catch { lv = null; }
+      if (!lv?.stars || (!lv.dt && lv.stars < START_STEPS[i + 1].lo)) {
+        const bpms = Object.keys(startSt.passed).map((md5) => db.byMd5.get(md5)?.bpm).filter(Boolean);
+        try { localStorage.setItem(LEVEL_KEY, JSON.stringify({ stars: START_STEPS[i + 1].lo, bpm: bpms.length ? median(bpms) : 150, dt: false })); } catch { /* no pasa nada */ }
+      }
+      startSt.step = i + 1; saveStart(); renderStart(true);
+      window.scrollTo({ top: $('#sub-empezar').offsetTop - 80, behavior: 'smooth' });
+    };
+    if ($('#startMore')) $('#startMore').onclick = () => { startShown += START_PAGE; renderStart(); };
+  }
+  document.addEventListener('change', (e) => {
+    const cb = e.target.closest('[data-startpass]');
+    if (!cb || !startSt) return;
+    if (cb.checked) startSt.passed[cb.dataset.startpass] = Date.now(); else delete startSt.passed[cb.dataset.startpass];
+    saveStart();
+    renderStart();
+  });
+
   function addRef(m) {
     if (!m || similarState.refs.some((r) => r.md5 === m.md5)) return renderSimilar();
     similarState.refs.push(m);
@@ -1868,7 +1982,7 @@
     if (!similarState.ready) return;
     const words = wordsOf(similarState.text);
     if (!similarState.refs.length && !words.length) {
-      if (similarState.missing) { similarState.missing = false; out.innerHTML = `<div class="empty" style="margin-top:10px">${t('Ese mapa no está en la base (solo tiene mapas ranked, loved, qualified y pending de 3.5★ para arriba). Buscá otro arriba.')}</div>`; return; }
+      if (similarState.missing) { similarState.missing = false; out.innerHTML = `<div class="empty" style="margin-top:10px">${t('Ese mapa no está en la base (solo tiene mapas ranked, loved, qualified y pending de 1.5★ para arriba). Buscá otro arriba.')}</div>`; return; }
       out.innerHTML = `<div class="empty" style="margin-top:10px">${t('Buscá un mapa arriba (o tocá "parecidos" en cualquier tarjeta) para ver mapas con el mismo estilo, o escribí en el filtro de texto para buscar en toda la base.')}</div>`;
       return;
     }
@@ -2007,7 +2121,7 @@
   function communityStyle(maps, db) {
     const names = db.tagNames ?? {};
     db.commBase ??= (() => {
-      const all = db.recDb.map((m) => commShares(m, names)).filter(Boolean);
+      const all = db.main.map((m) => commShares(m, names)).filter(Boolean);
       return all.length ? COMM.map((_, i) => all.reduce((s, v) => s + v[i], 0) / all.length) : null;
     })();
     if (!db.commBase) return null;
@@ -2078,12 +2192,23 @@
   }
 
   let farmScales = null; // escalas de similitud por base (sin mods / con DT): se calculan una vez
+  // Aviso para los que recién empiezan: los manda al camino por escalones.
+  const startHint = () => `<div class="note starthint">🌱 ${t('¿Recién empezás? En <a href="#/empezar">Mapas → Empezando</a> tenés un camino por escalones, con mapas fáciles y consejos.')}</div>`;
   function renderProfile(user, scores, db) {
+    // Sin top plays (cuenta nueva): no hay nada que analizar todavía.
+    if (!scores.length) {
+      $('#u-result').innerHTML = `<section><div class="panel" style="margin-top:20px">
+        <h2>${esc(user.username)}</h2>
+        <p style="font-weight:700">${t('Todavía no tenés partidas en tu top de osu!, así que no hay nada para analizar. Arrancá por el camino para los que empiezan: cuando tengas unas cuantas partidas, volvé acá.')}</p>
+        <p><a class="btn pri" href="#/empezar">${t('Empezando')}</a></p></div></section>`;
+      return;
+    }
     const w = scores.map((_, i) => 0.95 ** i);
     const wsum = w.reduce((a, b) => a + b, 0);
     const wavg = (f) => scores.reduce((a, s, i) => a + f(s) * w[i], 0) / wsum;
     // ¿qué tiene tu top comparado con un mapa ranked promedio?
-    const pool = db.recDb;
+    // Comparado con un mapa ranked promedio: de 3.5★ para arriba, o con los fáciles si tu top es de menos de 3.5★.
+    const pool = median(scores.slice(0, 20).map((s) => s.map.stars)) < LOW && db.low.length >= 200 ? db.low : db.main;
     const stat = (k) => { const v = pool.map((m) => m.style[k]); const mu = v.reduce((a, b) => a + b, 0) / v.length; const sd = Math.sqrt(v.reduce((a, b) => a + (b - mu) ** 2, 0) / v.length) || 1; return { mu, sd }; };
     const traitsZ = STYLE.map((t) => { const { mu, sd } = stat(t.key); return { ...t, z: (wavg((s) => s.map.style[t.key]) - mu) / sd }; });
     const strong = traitsZ.filter((t) => t.z > 0.35).sort((a, b) => b.z - a.z);
@@ -2113,7 +2238,7 @@
     const gainOf = (p) => Math.round(weighted([...ppTop, p].sort((a, b) => b - a)) - weighted(ppTop));
     const ppOf = (m) => m.pp?.[farmDt ? 'dt' : 'nm']?.[98] ?? 0;
     farmScales ??= new Map();
-    if (!farmScales.has(farmDt)) farmScales.set(farmDt, L.buildScales(farmPool));
+    if (!farmScales.has(farmDt)) { const b = farmPool.filter((m) => !isLow(m)); farmScales.set(farmDt, L.buildScales(b.length ? b : farmPool)); }
     const farm = L.findSimilar(farmPool, L.averageVector(ref), { filters: { stars: starsR, exclude: new Set(scores.map((s) => s.map.md5)) }, limit: 120, scales: farmScales.get(farmDt) })
       // solo mapas que dan pp: ranked o approved (loved, qualified y pending no suman)
       .filter((r) => (!r.map.status || r.map.status === 'ranked' || r.map.status === 'approved') && ppOf(r.map) > ppFloor).slice(0, 10).map((r) => ({ ...r, gain: gainOf(ppOf(r.map)) }));
@@ -2130,6 +2255,7 @@
     const useDt = dtShare > 0.5 && dtTop.length >= 3;
     const recLevel = useDt ? { stars: median(dtTop.map((s) => s.map.pp.dt.stars)), bpm: median(dtTop.map((s) => s.map.bpm * 1.5)) } : level;
     const sections = recs(db, weak, { stars: recLevel.stars + 0.3, bpm: recLevel.bpm }, scores.map((s) => s.map.md5), true, null, useDt);
+    const beginner = !useDt && level.stars < LOW; // top de menos de 3.5★: se lo manda también al camino
     const ppKey = dtShare > 0.5 ? 'dt' : 'nm';
 
     $('#u-result').innerHTML = `
@@ -2150,6 +2276,7 @@
         <div class="result"><div class="muted" style="font-weight:800">${t('Top play')}</div><div class="acc">${cnt(Math.round(scores[0].pp), 0, '', 'pp')}</div><div class="combo">${esc(scores[0].title)}</div></div>
       </div>
     </div>
+    ${beginner ? startHint() : ''}
 
     <section class="profile">
       <div class="panel">

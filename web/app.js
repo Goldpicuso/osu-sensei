@@ -179,7 +179,7 @@
     }
     $$('.view').forEach((v) => (v.hidden = v.id !== `view-${tab}`));
     $$('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
-    if (tab === 'mapas') initSimilar();
+    if (tab === 'mapas') { initSimilar(); renderNewWeek(); }
     if (tab === 'perfil') renderProgress();
     if (tab === 'descargas') renderPack();
     if (tab === 'pack') renderShared();
@@ -282,6 +282,17 @@
     };
   }
 
+  async function readAndAnalyze(bytes) {
+    const rep = await L.readReplay(bytes);
+    if (rep.ruleset !== 0) throw new Error(t('Por ahora solo se pueden analizar replays de osu!standard.'));
+    if (!rep.score.replay?.frames?.length) throw new Error(t('Este replay no tiene datos del cursor (pasa con scores bajados sin replay).'));
+    const bm = await getBeatmap(rep.md5).catch((e) => { throw new Error(state.online ? e.message : t('no hay conexión con el servidor')); });
+    await tick();
+    const r = L.analyzeReplay(rep, bm.osu);
+    if (!r.analysis.map.setId && bm.setId) r.analysis.map.setId = bm.setId;
+    return { rep, bm, ...r };
+  }
+
   async function openReplay(bytes, label = '') {
     if (location.hash !== '#/analizar') location.hash = '#/analizar';
     state.viewer?.destroy(); state.viewer = null;
@@ -290,14 +301,8 @@
     out.innerHTML = `<div class="loading"><div class="spin"></div>${t('Analizando {x}…', { x: esc(label) })}</div>`;
     window.scrollTo({ top: 0 });
     try {
-      const rep = await L.readReplay(bytes);
-      if (rep.ruleset !== 0) throw new Error(t('Por ahora solo se pueden analizar replays de osu!standard.'));
-      if (!rep.score.replay?.frames?.length) throw new Error(t('Este replay no tiene datos del cursor (pasa con scores bajados sin replay).'));
-      const bm = await getBeatmap(rep.md5).catch((e) => { throw new Error(state.online ? e.message : t('no hay conexión con el servidor')); });
-      await tick();
-      const { analysis, viewer, audioFile } = L.analyzeReplay(rep, bm.osu);
+      const { rep, bm, analysis, viewer, audioFile } = await readAndAnalyze(bytes);
       viewer.audio = bm.audio ? (bm.audio.startsWith('/') ? API + bm.audio : bm.audio) : null;
-      if (!analysis.map.setId && bm.setId) analysis.map.setId = bm.setId;
       // Sin la música en tu PC (web, o lazer): se baja el mapa del espejo y se saca la canción de ahí.
       viewer.setId = analysis.map.setId; viewer.audioFile = audioFile;
       const db = await loadDb();
@@ -305,7 +310,7 @@
       const sections = recs(db, L.collectWeaknesses([analysis]), L.playerLevel(analysis), [analysis.md5], true, null, analysis.map.rate > 1);
       const vs = vsAverage(rep, analysis); // antes de guardarlo, así no se compara consigo mismo
       histAdd([[rep, analysis]]);
-      renderAnalysis({ analysis, viewer, sections, vs });
+      renderAnalysis({ analysis, viewer, sections, vs, rep });
     } catch (e) {
       out.innerHTML = `<div class="error">${t('No pude analizar este replay: {x}', { x: esc(e.message) })}</div><p style="text-align:center"><button class="btn" id="aBack">${t('← Abrir otro')}</button></p>`;
       $('#aBack').onclick = () => { out.innerHTML = ''; $('#a-start').hidden = false; };
@@ -712,7 +717,7 @@
     const title = restS.replace(/ \[[^\]]*\]$/, ''), version = restS.match(/\[([^\]]*)\]$/)?.[1];
     const setId = A.map.setId;
     $('#a-result').innerHTML = `
-    <div style="display:flex;justify-content:flex-end;margin-top:18px"><button class="btn" id="aNew">${t('← Analizar otro replay')}</button></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:18px"><button class="btn" id="aCmp">${t('⚖ Comparar con otro replay')}</button><button class="btn" id="aNew">${t('← Analizar otro replay')}</button></div>
     <div class="hero" style="margin-top:10px">
       <div class="bg" style="background-image:url('${cover(setId)}')"></div>
       <div class="in">
@@ -746,6 +751,7 @@
       </div>
     </div>
     ${vsHtml(D.vs)}
+    <div id="cmpBox"></div>
 
     <section>
       <h2>${t('Tu replay')} <small>${t('mirá cada error en cámara lenta')}</small></h2>
@@ -822,9 +828,115 @@
 
     ${recSections(D.sections, t('Mapas para practicar'), t('elegidos según lo que te falló, un poco más fáciles que este'))}`;
 
+    setupCompare(D);
     $('#aNew').onclick = () => { state.viewer?.destroy(); state.viewer = null; $('#a-result').innerHTML = ''; $('#a-start').hidden = false; };
     drawTimeline(A);
     setupViewer(D.viewer, A);
+  }
+
+  // ---------- comparar dos replays (Analizar) ----------
+  // El que estás viendo contra otro (ideal: del mismo mapa). Se ordenan por fecha: antes → ahora.
+  // better: 'up' (más es mejor), 'down' (menos es mejor), 'zero' (más cerca de 0 es mejor). sc: cuánto cambio "importa".
+  const CMP_ROWS = [
+    { id: 'acc', label: 'Precisión', get: (x) => x.A.score.accuracy * 100, fmt: (v) => `${f2(v)}%`, dfmt: (d) => f2(d), better: 'up', sc: 0.5, up: 'Mejoraste la precisión: {a} → {b}', down: 'Bajó tu precisión: {a} → {b}' },
+    { id: 'miss', label: 'Misses', get: (x) => x.A.score.misses, fmt: String, dfmt: String, better: 'down', sc: 2, up: 'Menos misses: {a} → {b}', down: 'Más misses: {a} → {b}' },
+    { id: 'n100', label: '100s', get: (x) => x.A.score.count100, fmt: String, dfmt: String, better: 'down', sc: 6, up: 'Menos 100s: {a} → {b}', down: 'Más 100s: {a} → {b}' },
+    { id: 'n50', label: '50s', get: (x) => x.A.score.count50, fmt: String, dfmt: String, better: 'down', sc: 3, up: 'Menos 50s: {a} → {b}', down: 'Más 50s: {a} → {b}' },
+    { id: 'sb', label: 'Sliders rotos', get: (x) => x.A.simulated.sliderBreaks, fmt: String, dfmt: String, better: 'down', sc: 2, up: 'Rompiste menos sliders: {a} → {b}', down: 'Se te rompieron más sliders: {a} → {b}' },
+    { id: 'combo', label: 'Combo máximo', get: (x) => x.A.score.maxCombo, fmt: (v) => `${v}x`, dfmt: String, better: 'up', sc: 0, up: 'Llegaste más lejos sin cortar: combo {a} → {b}', down: 'Cortaste el combo antes: {a} → {b}' },
+    { id: 'ur', label: 'Unstable rate', get: (x) => x.A.timing.unstableRate, fmt: f1, dfmt: f1, better: 'down', sc: 8, up: 'Tocás más parejo: UR {a} → {b}', down: 'Tocás menos parejo: UR {a} → {b}' },
+    { id: 'me', label: 'Error medio', get: (x) => x.A.timing.meanError, fmt: (v) => `${v > 0 ? '+' : ''}${f1(v)} ms`, dfmt: f1, better: 'zero', sc: 4, up: 'Tu timing está más centrado: error medio {a} → {b}', down: 'Se te corrió el timing: error medio {a} → {b}' },
+    { id: 'aim', label: 'Aim', get: (x) => x.s.aim, fmt: (v) => `${f1(v)}%`, dfmt: f1, better: 'up', sc: 3, up: 'Mejor en los saltos: {a} → {b} sin errores', down: 'Peor en los saltos: {a} → {b} sin errores' },
+    { id: 'streams', label: 'Streams', get: (x) => x.s.streams, fmt: (v) => `${f1(v)}%`, dfmt: f1, better: 'up', sc: 3, up: 'Mejor en los streams: {a} → {b} sin errores', down: 'Peor en los streams: {a} → {b} sin errores' },
+    { id: 'sliders', label: 'Sliders', get: (x) => x.s.sliders, fmt: (v) => `${f1(v)}%`, dfmt: f1, better: 'up', sc: 2, up: 'Sostenés mejor los sliders: {a} → {b} sin romper', down: 'Sostenés peor los sliders: {a} → {b} sin romper' },
+  ];
+  const cmpSide = (rep, A) => ({ rep, A, s: skillScores(A), d: +new Date(rep.score.info.date) || 0 });
+  function compareHtml(cur, other) {
+    const [a, b] = other.d <= cur.d ? [other, cur] : [cur, other]; // antes, ahora
+    const same = a.A.md5 === b.A.md5;
+    const lang = window.I18N.lang;
+    const sameDay = new Date(a.d).toDateString() === new Date(b.d).toDateString();
+    const when = (x) => (x.d ? new Date(x.d).toLocaleString(lang, sameDay ? { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' } : { day: 'numeric', month: 'short', year: 'numeric' }) : '?');
+    const head = (x) => `<div class="cmpwho"><b>${when(x)}</b>${x === cur ? ` <span class="tag cmpthis">${t('este')}</span>` : ''}<small>${esc(x.A.score.player)} · ${esc(x.A.map.mods)}</small></div>`;
+    const rows = [], moves = [];
+    for (const r of CMP_ROWS) {
+      const va = r.get(a), vb = r.get(b);
+      if (va == null && vb == null) continue;
+      let cls = '', dTxt = '—';
+      if (va != null && vb != null) {
+        const d = vb - va, gain = r.better === 'up' ? d : r.better === 'down' ? -d : Math.abs(va) - Math.abs(vb);
+        const sc = r.id === 'combo' ? Math.max(20, (b.A.score.fullCombo || 0) * 0.1) : r.sc;
+        const k = gain / sc;
+        cls = k >= 0.25 ? 'up' : k <= -0.25 ? 'down' : '';
+        dTxt = d === 0 ? '=' : `${d > 0 ? '+' : '−'}${r.dfmt(Math.abs(d))}`;
+        if (Math.abs(k) >= 1 && (same || r.id !== 'combo')) moves.push({ r, k, a: r.fmt(va), b: r.fmt(vb) });
+      }
+      rows.push(`<tr class="${cls}"><th>${esc(t(r.label))}</th><td>${va == null ? '—' : r.fmt(va)}</td><td>${vb == null ? '—' : r.fmt(vb)}</td><td class="cd">${dTxt}</td></tr>`);
+    }
+    moves.sort((x, y) => Math.abs(y.k) - Math.abs(x.k));
+    const ups = moves.filter((m) => m.k > 0).length, downs = moves.length - ups;
+    const lines = moves.slice(0, 4).map((m) => `<li class="${m.k > 0 ? 'up' : 'down'}">${m.k > 0 ? '📈' : '📉'} ${t(m.k > 0 ? m.r.up : m.r.down, { a: m.a, b: m.b })}</li>`);
+    const summary = !moves.length ? t('Están muy parejos: no hay cambios grandes entre los dos.')
+      : ups && !downs ? t('Vas para arriba: lo que más cambió, cambió para bien.')
+      : downs && !ups ? t('Lo que más cambió, cambió para peor. Pasa: mirá qué se cayó.')
+      : t('Cosas que mejoraron: {n} · que empeoraron: {m}.', { n: ups, m: downs });
+    const warn = !same ? `<div class="cmpwarn">${t('Ojo: son mapas distintos. Los números se comparan igual, pero tomalo como orientativo: un mapa más difícil baja todo.')}<small>${t('Antes:')} ${esc(a.A.map.title)} · ★${f2(a.A.map.stars)}<br>${t('Ahora:')} ${esc(b.A.map.title)} · ★${f2(b.A.map.stars)}</small></div>`
+      : a.A.map.mods !== b.A.map.mods ? `<div class="cmpwarn">${t('Ojo: uno es con {a} y el otro con {b}, así que no es la misma dificultad.', { a: esc(a.A.map.mods), b: esc(b.A.map.mods) })}</div>` : '';
+    return `<section class="panel cmp">
+      <div class="cmph"><h2>${t('Antes → Ahora')} <small>${same ? t('mismo mapa') : t('otro mapa')}</small></h2>
+        <button class="btn" id="cmpOther">${t('Comparar con otro')}</button><button class="btn" id="cmpClose" title="${t('Cerrar')}">✕</button></div>
+      ${warn}
+      <div class="cmpgrid">
+        <div class="cmpwrap"><table class="cmptab"><thead><tr><th></th><th>${head(a)}</th><th>${head(b)}</th><th>${t('Cambio')}</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>
+        <div class="cmpsay"><p><b>${summary}</b></p>${lines.length ? `<ul class="trends">${lines.join('')}</ul>` : ''}
+          <p class="muted" style="font-size:12px">${t('Aim, Streams y Sliders: % de saltos, streams y sliders sin errores (como en Tu progreso).')}</p></div>
+      </div>
+    </section>`;
+  }
+  function setupCompare(D) {
+    const box = $('#cmpBox'), btn = $('#aCmp');
+    if (!box || !D.rep) { btn?.remove(); return; }
+    const cur = cmpSide(D.rep, D.analysis);
+    const norm = (x) => (x || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ''); // los nombres de archivo pierden * ? : etc.
+    const key = norm(D.analysis.map.title);
+    const close = () => { box.innerHTML = ''; };
+    async function pick() {
+      box.innerHTML = `<section class="panel cmp"><div class="cmph"><h2>${t('Comparar con otro replay')} <small>${t('ideal: del mismo mapa, para ver qué mejoró')}</small></h2><button class="btn" id="cmpClose" title="${t('Cerrar')}">✕</button></div>
+        <div class="ctrlrow"><button class="btn pri" id="cmpFile">${t('Elegir archivo .osr…')}</button><input type="file" id="cmpInput" accept=".osr" hidden>
+        <span class="muted" style="font-weight:700">${state.local ? t('o uno de tus últimos replays:') : t('o soltalo en este cuadro')}</span></div>
+        <div class="rlist cmplist" id="cmpList"></div></section>`;
+      $('#cmpClose').onclick = close;
+      $('#cmpFile').onclick = () => $('#cmpInput').click();
+      $('#cmpInput').onchange = async (e) => { const fl = e.target.files[0]; if (fl) run(await fl.arrayBuffer()); };
+      const sec = $('.cmp', box);
+      sec.addEventListener('dragover', (e) => { e.preventDefault(); e.stopPropagation(); });
+      sec.addEventListener('drop', async (e) => { const fl = [...e.dataTransfer.files].find((x) => /\.osr$/i.test(x.name)); if (!fl) return; e.preventDefault(); e.stopPropagation(); run(await fl.arrayBuffer()); }, true);
+      box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      if (!state.local) return;
+      try {
+        const { replays } = await (await fetch(apiUrl('replays?limit=40'))).json();
+        // Del mismo mapa primero (el nombre del archivo trae "Artista - Título [Dificultad]").
+        const items = replays.map((r) => ({ ...r, same: !!key && norm(r.name).includes(key) })).sort((x, y) => y.same - x.same || y.mtime - x.mtime);
+        $('#cmpList').innerHTML = items.map((r) => { const d = new Date(r.mtime); return `<div class="ritem" data-id="${r.id}"><span class="n">${r.same ? `<span class="tag cmpthis">${t('mismo mapa')}</span> ` : ''}${esc(r.name)}</span><span class="d">${d.toLocaleDateString()} ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}</span></div>`; }).join('');
+        $('#cmpList').onclick = async (e) => { const it = e.target.closest('.ritem'); if (it) run(await (await fetch(apiUrl(`replay/${it.dataset.id}`))).arrayBuffer()); };
+      } catch { /* sin lista: queda el botón de archivo */ }
+    }
+    async function run(bytes) {
+      box.innerHTML = `<section class="panel cmp"><div class="loading"><div class="spin"></div>${t('Analizando el otro replay…')}</div></section>`;
+      try {
+        const { rep, analysis } = await readAndAnalyze(bytes);
+        if (histKey(rep) === histKey(D.rep)) throw Object.assign(new Error(t('es el mismo replay que estás viendo')), { quiet: true });
+        histAdd([[rep, analysis]]);
+        box.innerHTML = compareHtml(cur, cmpSide(rep, analysis));
+        $('#cmpClose').onclick = close;
+        $('#cmpOther').onclick = pick;
+      } catch (e) {
+        box.innerHTML = `<section class="panel cmp"><div class="error">${t('No pude comparar: {x}', { x: esc(e.message) })}</div><p style="text-align:center"><button class="btn" id="cmpRetry">${t('Elegir otro')}</button></p></section>`;
+        $('#cmpRetry').onclick = pick;
+        if (!e.quiet) console.error(e);
+      }
+    }
+    btn.onclick = () => (box.innerHTML && !$('#cmpList', box) ? box.scrollIntoView({ behavior: 'smooth', block: 'nearest' }) : pick());
   }
 
   // Cuánto mantenés cada tecla (solo círculos: en los sliders hay que mantener) y las veces que la dejaste de más.
@@ -1642,6 +1754,69 @@
     const st = mine.slice(-20).filter((e) => !/DT|NC/.test(e.mods ?? '') && e.st).map((e) => e.st).sort((a, b) => a - b);
     if (st.length >= 3) return { stars: st[st.length >> 1] - 0.25, bpm: 180, dt: false, from: 'hist' };
     return { stars: 4.5, bpm: 180, dt: false, from: null };
+  }
+
+  // ---------- franja "Nuevos para vos esta semana" (arriba de Mapas, en los 4 sub-modos) ----------
+  // Ranked o loved de los últimos 7 días, de tu nivel (con DT si tu nivel es con DT) y sin los que marcaste.
+  // Primero los que entrenan lo que te falta (como el Plan); sin nivel guardado, los más jugados de la semana.
+  const NW_KEY = 'osu-coach-newweek-closed', NW_DAYS = 7, NW_N = 6;
+  function newWeekPicks(db) {
+    let lv = null;
+    try { lv = JSON.parse(localStorage.getItem(LEVEL_KEY) || 'null'); } catch { lv = null; }
+    const since = Date.now() - NW_DAYS * 864e5;
+    const fresh = (m) => !!m.rankedDate && Date.parse(m.rankedDate) >= since && STABLE.has(m.status) && !feedback[m.md5];
+    const byPlays = (a, b) => (b.playcount ?? 0) - (a.playcount ?? 0);
+    const oneSet = (list) => { const seen = new Set(), out = []; for (const x of list) { const k = x.m.setId ?? x.m.md5; if (seen.has(k)) continue; seen.add(k); out.push(x); if (out.length >= NW_N) break; } return out; };
+    const top = () => oneSet(db.recDb.filter(fresh).sort(byPlays).map((m) => ({ m })));
+    if (!lv?.stars) return { mode: 'top', maps: top() };
+    const pool = poolFor(db, !!lv.dt), st = lv.stars + starNudge();
+    const cand = pool.recDb.filter((m) => fresh(m) && m.stars >= st - 0.7 && m.stars <= st + 0.5);
+    if (!cand.length) return { mode: 'none', level: lv, maps: top() };
+    // Lo que te falta según Tu progreso: cuánto entrena cada mapa esas cosas (percentil de sus rasgos).
+    const foci = suggestFoci(myHist().mine).map((f) => f.id).filter((id) => L.FOCUS[id]?.traits);
+    const fitOf = (m, id) => { const tw = Object.entries(L.FOCUS[id].traits), p = pool.pct.get(m); if (!p) return 0; return tw.reduce((s, [k, v]) => s + v * (p[k] ?? 0), 0) / tw.reduce((s, [, v]) => s + v, 0); };
+    const scored = cand.map((m) => {
+      const pop = Math.min(1, Math.log10(1 + (m.playcount ?? 0)) / 5), near = Math.exp(-(((m.stars - st) / 0.5) ** 2));
+      let best = null, fit = 0;
+      for (const id of foci) { const f = fitOf(m, id); if (f > fit) { fit = f; best = id; } }
+      return { m, why: fit >= 0.6 ? best : null, score: (foci.length ? fit * 2 : 0) + near + pop * 0.6 };
+    }).sort((a, b) => b.score - a.score);
+    return { mode: 'level', level: lv, foci: foci.length, maps: oneSet(scored) };
+  }
+  function nwCard({ m, why }) {
+    if (m.md5) cardMaps.set(m.md5, m);
+    const set = m.setId, id = m.beatmapId;
+    return `<div class="nw">
+      <div class="cv" style="background-image:url('${cover(set, 'list@2x')}')">${set ? `<div class="play" data-set="${set}" title="${t('Escuchar')}">▶</div>` : ''}</div>
+      <div class="nwi">
+        <a class="t" ${id ? `href="https://osu.ppy.sh/b/${id}" target="_blank" rel="noopener"` : ''} title="${esc(m.artist)} - ${esc(m.title)} [${esc(m.version)}]">${esc(m.title)}</a>
+        <div class="v">[${esc(m.version)}]</div>
+        <div class="b">${m.dt ? '<span class="tag mods">DT</span>' : ''}${starBadge(m.stars)}<span class="bpm">${Math.round(m.bpm)} BPM</span>${statusTag(m)}</div>
+        ${why ? `<div class="why">${t('entrena: {x}', { x: esc(focusName(why)) })}</div>` : ''}
+        <div class="acts">${set ? `<a href="${mirror(set)}" title="${t('Descarga desde osu.direct (sin iniciar sesión)')}">⬇ .osz</a>` : ''}${set && m.md5 ? `<button data-pack="${m.md5}">${packHas(m) ? t('✓ en el pack') : t('+ pack')}</button>` : ''}</div>
+      </div>
+    </div>`;
+  }
+  async function renderNewWeek() {
+    const box = $('#newWeek');
+    if (!box) return;
+    let db;
+    try { db = await loadDb(); } catch { box.innerHTML = ''; return; }
+    const r = newWeekPicks(db);
+    if (!r.maps.length) { box.innerHTML = ''; return; }
+    const closed = localStorage.getItem(NW_KEY) === '1';
+    const sub = r.mode === 'level' ? t('ranked o loved en los últimos 7 días · de tu nivel (★{s}{dt})', { s: f1(r.level.stars), dt: r.level.dt ? t(' con DT') : '' }) + (r.foci ? t(' · primero lo que te falta') : '')
+      : r.mode === 'none' ? t('esta semana no salió nada de tu nivel (★{s}): estos son los más jugados', { s: f1(r.level.stars) })
+      : t('los más jugados de la semana · analizá un replay y te muestro los de tu nivel');
+    box.innerHTML = `<div class="newweek${closed ? ' closed' : ''}">
+      <button class="nwh" id="nwToggle" aria-expanded="${!closed}"><span class="nwtit">✦ ${r.mode === 'level' ? t('Nuevos para vos esta semana') : t('Nuevos esta semana')}</span><small>${sub}</small><span class="nwarr">▾</span></button>
+      <div class="nwrow">${r.maps.map(nwCard).join('')}</div>
+    </div>`;
+    $('#nwToggle').onclick = () => {
+      const el = box.firstElementChild, c = el.classList.toggle('closed');
+      $('#nwToggle').setAttribute('aria-expanded', String(!c));
+      try { localStorage.setItem(NW_KEY, c ? '1' : '0'); } catch { /* no pasa nada */ }
+    };
   }
 
   // size: mapas por sesión (4 a 6): uno para calentar, el desafío, y el resto del foco del día.

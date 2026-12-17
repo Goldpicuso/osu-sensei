@@ -557,3 +557,56 @@ html.intro-on { overflow: hidden; }
 .startmaps { margin-top: 18px; }
 .starthint { margin-top: 16px; font-weight: 700; }
 .starthint a { color: var(--pink); }
+
+/* franja "Nuevos para vos esta semana" (arriba de Mapas) */
+.newweek { margin-top: 24px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px 12px; }
+.newweek.closed { padding-bottom: 10px; }
+.newweek.closed .nwrow { display: none; }
+.nwh { all: unset; box-sizing: border-box; width: 100%; display: flex; align-items: baseline; gap: 10px; cursor: pointer; flex-wrap: wrap; }
+.nwh .nwtit { font-weight: 900; font-size: 16px; background: linear-gradient(90deg, #ff66aa, #c94bff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.nwh small { color: var(--muted); font-weight: 700; font-size: 12.5px; }
+.nwh .nwarr { margin-left: auto; color: var(--muted); font-size: 14px; transition: transform .15s; }
+.newweek.closed .nwarr { transform: rotate(-90deg); }
+.nwh:focus-visible { outline: 2px solid var(--pink); outline-offset: 4px; border-radius: 6px; }
+.nwrow { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(175px, 1fr); gap: 10px; margin-top: 10px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.nw { background: var(--card); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
+.nw .cv { position: relative; height: 54px; background-size: cover; background-position: center; }
+.nw .play { position: absolute; inset: 0; display: grid; place-items: center; background: #0007; opacity: 0; transition: opacity .15s; font-size: 20px; cursor: pointer; }
+.nw:hover .play, .nw .play.on { opacity: 1; }
+.nwi { padding: 6px 9px 8px; display: grid; gap: 3px; min-width: 0; }
+.nw .t { font-weight: 900; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nw a.t[href]:hover { color: var(--pink); }
+.nw .v { color: var(--muted); font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nw .b { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; font-size: 11.5px; }
+.nw .b .star { font-size: 11px; padding: 2px 6px; }
+.nw .b .bpm { color: var(--muted); font-weight: 800; }
+.nw .why { font-size: 11.5px; font-weight: 800; color: var(--ok); }
+.nw .acts { display: flex; gap: 6px; margin-top: 2px; }
+.nw .acts a, .nw .acts button { font: inherit; font-size: 12px; font-weight: 800; background: var(--card-hi); color: var(--text); border: 0; border-radius: 6px; padding: 3px 8px; cursor: pointer; }
+.nw .acts a:hover, .nw .acts button:hover { background: var(--pink-soft); color: var(--pink); }
+
+/* comparar dos replays (Analizar) */
+.cmp { margin-top: 18px; }
+.cmph { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cmph h2 { margin: 0 auto 0 0; }
+.cmpwarn { margin: 10px 0 0; padding: 8px 12px; border-radius: 10px; background: #ffcc3318; color: var(--meh); font-weight: 800; font-size: 13.5px; }
+.cmpgrid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 22px; margin-top: 12px; align-items: start; }
+@media (max-width: 860px) { .cmpgrid { grid-template-columns: 1fr; } }
+.cmptab { width: 100%; border-collapse: collapse; font-size: 14px; }
+.cmptab th, .cmptab td { padding: 6px 6px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.cmptab tbody th { text-align: left; color: var(--muted); font-weight: 800; }
+.cmptab td { font-weight: 800; font-variant-numeric: tabular-nums; }
+.cmptab thead th { vertical-align: bottom; font-weight: 800; }
+.cmptab .cd { color: var(--muted); }
+.cmptab tr.up .cd { color: var(--ok); }
+.cmptab tr.down .cd { color: var(--miss); }
+.cmpwho { text-align: right; white-space: nowrap; }
+.cmpwho small { display: block; margin-left: auto; margin-top: 2px; color: var(--muted); font-size: 11.5px; font-weight: 700; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag.cmpthis { background: var(--pink-soft); color: var(--pink); }
+.cmpsay p { margin: 0 0 8px; }
+.cmplist { margin-top: 12px; max-height: 320px; overflow-y: auto; }
+.cmpsay .trends { list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 6px; font-weight: 700; }
+.cmpsay .trends .up { color: var(--ok); }
+.cmpsay .trends .down { color: var(--miss); }
+.cmpwrap { overflow-x: auto; min-width: 0; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.cmpwarn small { display: block; margin-top: 4px; color: var(--muted); font-weight: 700; font-size: 12px; }

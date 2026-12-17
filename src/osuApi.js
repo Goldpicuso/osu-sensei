@@ -96,7 +96,7 @@ export async function downloadOsuMd5(beatmapId) {
     } catch (e) {
       // Algunos mapas vienen con caracteres raros en el nombre del archivo (cabecera Content-Disposition) y
       // fetch los rechaza (HPE_INVALID_HEADER_TOKEN, al menos en Node 22): se baja con un lector más tolerante.
-      if (e.cause?.code !== 'HPE_INVALID_HEADER_TOKEN') throw e;
+      if (e.cause?.code !== 'HPE_INVALID_HEADER_TOKEN' && !/Invalid header value/.test(e.cause?.message ?? '')) throw e;
       bytes = await getLenient(url, beatmapId);
     }
     return { text: bytes.toString('utf8').replace(/^﻿/, ''), md5: createHash('md5').update(bytes).digest('hex') };

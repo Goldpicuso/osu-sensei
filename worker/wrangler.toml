@@ -10,3 +10,8 @@ crons = ["23 */2 * * *"]
 #   npx wrangler secret put OSU_CLIENT_ID
 #   npx wrangler secret put OSU_CLIENT_SECRET
 # Para probar en tu PC, van en worker/.dev.vars (ese archivo no se publica).
+
+# Servidor de repuesto (backup/, en Vercel): si osu! bloquea a Cloudflare, los pedidos salen por ahí.
+# Necesita además el secreto RELAY_KEY (el mismo que en Vercel):  npx wrangler secret put RELAY_KEY --config worker/wrangler.toml
+[vars]
+BACKUP_URL = "https://osu-sensei-api.vercel.app"

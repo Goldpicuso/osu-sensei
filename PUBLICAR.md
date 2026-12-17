@@ -92,6 +92,22 @@ cambian con un deploy. GitHub Actions es gratis (repos públicos: sin límite de
 npx wrangler deploy --config worker/wrangler.toml
 ```
 
+## Servidor de repuesto (Vercel)
+
+`backup/` es el mismo código de `worker/index.js` corriendo en Vercel (gratis, plan Hobby; otra empresa y otras
+direcciones que Cloudflare). Sirve para dos cosas:
+
+- **osu! bloquea a Cloudflare** (contesta 429/403; pasó en diciembre de 2026): el Worker manda ese pedido por el repuesto
+  (`/api/relay`, protegido con la clave `RELAY_KEY`, solo hacia osu.ppy.sh) y por 10 minutos los siguientes también.
+  El Worker necesita la variable `BACKUP_URL` (en `worker/wrangler.toml`) y el secreto `RELAY_KEY`.
+- **Cloudflare no contesta**: la app de escritorio (`BACKUP` en `src-tauri/src/main.rs`) y la página
+  (`COACH_API_BACKUP` en `config.js`) piden lo mismo al repuesto. El inicio de sesión sigue yendo solo por Cloudflare
+  (osu! acepta una sola dirección de vuelta).
+
+Publicarlo (después de cambiar `worker/index.js`): `node tools/deploy-backup.js`.
+Variables en Vercel (Settings → Environment Variables): `OSU_CLIENT_ID`, `OSU_CLIENT_SECRET`, `RELAY_KEY` (la misma
+que el secreto `RELAY_KEY` del Worker).
+
 ## Cambiar la clave de osu! del Worker
 
 Poné la clave nueva en `.env` y cargala **con Node** (PowerShell agrega un salto de línea al final y osu! la rechaza):

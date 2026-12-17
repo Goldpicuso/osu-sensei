@@ -12,7 +12,44 @@
 // Secretos (wrangler secret put): OSU_CLIENT_ID, OSU_CLIENT_SECRET
 
 const BASE = 'https://osu.ppy.sh';
-const UA = 'osu-coach (herramienta de práctica; https://github.com/)';
+const UA = 'osu-coach (herramienta de practica; https://github.com/)';
+
+// Servidor de repuesto (Vercel, otra empresa y otras direcciones; ver backup/): este mismo archivo corre también ahí.
+//  - Acá (Cloudflare), si osu! contesta 429/403 (a veces bloquea a todo Cloudflare), el pedido sale por el repuesto
+//    (/api/relay) y durante 10 minutos los siguientes van directo por ahí. Necesita BACKUP_URL y RELAY_KEY.
+//  - Allá, /api/relay acepta solo pedidos con la clave RELAY_KEY y solo hacia osu.ppy.sh.
+//  - La app de escritorio usa el repuesto entero si este servidor no contesta.
+let relayUntil = 0;
+const canRelay = (env) => !!(env.BACKUP_URL && env.RELAY_KEY);
+const relay = (env, url, init = {}) => fetch(`${String(env.BACKUP_URL).replace(/\/$/, '')}/api/relay`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'X-Relay-Key': env.RELAY_KEY },
+  body: JSON.stringify({ url: String(url), method: init.method ?? 'GET', headers: init.headers ?? {}, body: init.body ?? null }),
+});
+async function osuFetch(env, url, init) {
+  if (canRelay(env) && Date.now() < relayUntil) return relay(env, url, init);
+  const r = await fetch(url, init);
+  if ((r.status === 429 || r.status === 403) && canRelay(env)) {
+    relayUntil = Date.now() + 10 * 60000;
+    console.log('osu!', r.status, '→ por el repuesto');
+    return relay(env, url, init);
+  }
+  return r;
+}
+async function relayIn(req, env) {
+  if (!env.RELAY_KEY || req.headers.get('X-Relay-Key') !== env.RELAY_KEY) return new Response('no', { status: 403 });
+  const { url, method, headers, body } = await req.json();
+  if (!/^https:\/\/osu\.ppy\.sh\//.test(url) || !['GET', 'POST'].includes(method)) return new Response('no', { status: 400 });
+  const r = await fetch(url, { method, headers, body: body ?? undefined }).catch((e) => e);
+  if (r instanceof Error) {
+    if (method === 'GET' && env.lenientGet) return new Response(await env.lenientGet(url), { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+    throw r;
+  }
+  return new Response(r.body, { status: r.status, headers: { 'Content-Type': r.headers.get('Content-Type') ?? 'application/octet-stream' } });
+}
+// Caché de Cloudflare; en el repuesto no hay, y se sigue sin ella.
+const noCache = { match: async () => undefined, put: async () => {}, delete: async () => false };
+const store = () => globalThis.caches?.default ?? noCache;
 
 // osu! a veces contesta 429 (demasiados pedidos) a las IPs de Cloudflare, que se comparten con otros:
 // se reintenta un par de veces, esperando un poco, antes de dar el error.
@@ -36,7 +73,7 @@ const COOLDOWN_KEY = new Request('https://cache.osu-coach/oauth-token-429');
 
 async function getToken(env) {
   if (token && Date.now() < tokenExp - 60000) return token;
-  const cache = caches.default;
+  const cache = store();
   const hit = await cache.match(TOKEN_KEY);
   if (hit) {
     const j = await hit.json();
@@ -44,7 +81,7 @@ async function getToken(env) {
   }
   // Si osu! nos frenó hace poco, no insistimos (insistir alarga el freno)
   if (await cache.match(COOLDOWN_KEY)) throw new Error('token 429: osu! está frenando los pedidos');
-  const r = await retry429(() => fetch(`${BASE}/oauth/token`, {
+  const r = await retry429(() => osuFetch(env, `${BASE}/oauth/token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': UA },
     body: JSON.stringify({ client_id: Number(env.OSU_CLIENT_ID), client_secret: env.OSU_CLIENT_SECRET, grant_type: 'client_credentials', scope: 'public' }),
@@ -64,20 +101,23 @@ async function api(env, path, params = {}) {
   const url = new URL(`/api/v2/${path}`, BASE);
   for (const [k, v] of Object.entries(params)) if (v != null) url.searchParams.set(k, v);
   const auth = `Bearer ${await getToken(env)}`;
-  const r = await retry429(() => fetch(url, { headers: { Authorization: auth, Accept: 'application/json', 'User-Agent': UA } }));
-  if (r.status === 401) { token = null; tokenExp = 0; await caches.default.delete(TOKEN_KEY); } // token vencido: el próximo pedido saca otro
+  const r = await retry429(() => osuFetch(env, url, { headers: { Authorization: auth, Accept: 'application/json', 'User-Agent': UA } }));
+  if (r.status === 401) { token = null; tokenExp = 0; await store().delete(TOKEN_KEY); } // token vencido: el próximo pedido saca otro
   if (!r.ok) { const e = new Error(`API ${r.status}`); e.status = r.status; throw e; }
   return r.json();
 }
 
-async function osuFile(id) {
+async function osuFile(env, id) {
   // Caché de Cloudflare: el mismo .osu no se vuelve a pedir a osu! por un día.
-  const r = await fetch(`${BASE}/osu/${id}`, { headers: { 'User-Agent': UA }, cf: { cacheTtl: 86400, cacheEverything: true } });
-  if (r.ok) return r.text();
+  // .catch: algunos .osu vienen con caracteres inválidos en la cabecera Content-Disposition y fetch de Node (repuesto) falla
+  const r = await osuFetch(env, `${BASE}/osu/${id}`, { headers: { 'User-Agent': UA }, cf: { cacheTtl: 86400, cacheEverything: true } }).catch(() => null);
+  if (r?.ok) return r.text();
+  // en el repuesto (Node): un lector más tolerante con esas cabeceras (backup/api/index.js)
+  if (!r && env.lenientGet) { const text = await env.lenientGet(`${BASE}/osu/${id}`).catch(() => null); if (text?.startsWith('osu file format')) return text; }
   // osu! a veces frena a los servidores de Cloudflare (429): probamos el espejo antes de dar el error
   const m = await fetch(`https://osu.direct/api/osu/${id}`, { headers: { 'User-Agent': UA }, cf: { cacheTtl: 86400, cacheEverything: true } }).catch(() => null);
   if (m?.ok) { const text = await m.text(); if (text.startsWith('osu file format')) return text; }
-  throw new Error(`osu ${r.status}`);
+  throw new Error(`osu ${r?.status ?? 'sin respuesta'}`);
 }
 
 const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' };
@@ -106,7 +146,7 @@ async function callback(url, req, env) {
   const cookie = (req.headers.get('Cookie') || '').match(/(?:^|;\s*)oc_state=([\w-]+)/)?.[1];
   const code = url.searchParams.get('code');
   if (!code || !st || !cookie || cookie !== st.n) return back('login-error');
-  const t = await fetch(`${BASE}/oauth/token`, {
+  const t = await osuFetch(env, `${BASE}/oauth/token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': UA },
     body: JSON.stringify({ client_id: Number(String(env.OSU_CLIENT_ID).trim()), client_secret: String(env.OSU_CLIENT_SECRET).trim(),
@@ -114,7 +154,7 @@ async function callback(url, req, env) {
   });
   if (!t.ok) { console.log('login token', t.status, (await t.text()).slice(0, 200)); return back('login-error'); }
   const { access_token } = await t.json();
-  const me = await fetch(`${BASE}/api/v2/me/osu`, { headers: { Authorization: `Bearer ${access_token}`, Accept: 'application/json', 'User-Agent': UA } });
+  const me = await osuFetch(env, `${BASE}/api/v2/me/osu`, { headers: { Authorization: `Bearer ${access_token}`, Accept: 'application/json', 'User-Agent': UA } });
   if (!me.ok) return back('login-error');
   const u = await me.json();
   return back(`/perfil?login=${b64(JSON.stringify({ id: u.id, username: u.username, avatar: u.avatar_url }))}`);
@@ -130,12 +170,13 @@ export default {
     const [, , what, arg] = url.pathname.split('/'); // /api/<what>/<arg>
     try {
       if (what === 'status') return json({ online: true });
+      if (what === 'relay' && req.method === 'POST') return relayIn(req, env);
       if (what === 'login') return login(url, env);
       if (what === 'callback') return callback(url, req, env);
 
       if (what === 'beatmap' && /^[0-9a-f]{32}$/.test(arg)) {
         // caché por md5 (un mapa nunca cambia sin cambiar su md5)
-        const cache = caches.default, key = new Request(`https://cache.osu-coach/beatmap/${arg}`);
+        const cache = store(), key = new Request(`https://cache.osu-coach/beatmap/${arg}`);
         const hit = await cache.match(key);
         if (hit) return new Response(hit.body, { headers: { ...Object.fromEntries(hit.headers), ...cors } });
         let b;
@@ -144,12 +185,12 @@ export default {
           if (e.status === 404) return json({ error: 'No encontré el mapa de este replay en osu! (puede ser un mapa no subido o una versión vieja).' }, 404);
           throw e;
         }
-        const res = json({ osu: await osuFile(b.id), beatmapId: b.id, setId: b.beatmapset_id }, 200, 'public, max-age=604800');
+        const res = json({ osu: await osuFile(env, b.id), beatmapId: b.id, setId: b.beatmapset_id }, 200, 'public, max-age=604800');
         ctx.waitUntil(cache.put(key, res.clone()));
         return res;
       }
 
-      if (what === 'osu' && /^\d+$/.test(arg)) return json({ osu: await osuFile(arg) }, 200, 'public, max-age=86400');
+      if (what === 'osu' && /^\d+$/.test(arg)) return json({ osu: await osuFile(env, arg) }, 200, 'public, max-age=86400');
 
       if (what === 'user' && arg) {
         const name = decodeURIComponent(arg).trim().slice(0, 40);

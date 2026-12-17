@@ -20,6 +20,8 @@ use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_updater::UpdaterExt;
 
 const API: &str = "https://osu-coach-api.osucoach.workers.dev";
+// Servidor de repuesto (Vercel, backup/): el mismo código, por si el de Cloudflare no contesta.
+const BACKUP: &str = "https://osu-sensei-api.vercel.app";
 const SITE: &str = "https://osu-coach.osucoach.workers.dev";
 
 struct Ctx {
@@ -296,7 +298,16 @@ fn fetch_t(url: &str, secs: u64) -> Result<(u16, String, Vec<u8>), String> {
     Ok((code, ctype, body))
 }
 fn proxy(url: &str) -> Res {
-    match fetch(url) {
+    let first = fetch(url);
+    // Sin respuesta del servidor de Cloudflare (o un error suyo): se prueba el repuesto.
+    if !matches!(first, Ok((code, _, _)) if code < 500) {
+        if let Some(rest) = url.strip_prefix(API) {
+            if let Ok((code, ctype, body)) = fetch(&format!("{BACKUP}{rest}")) {
+                if code < 500 { return res(code, &ctype, "no-store", body); }
+            }
+        }
+    }
+    match first {
         Ok((code, ctype, body)) => res(code, &ctype, "no-store", body),
         Err(_) => json_res(502, json!({ "error": "No hay conexión con el servidor de osu!sensei." })),
     }

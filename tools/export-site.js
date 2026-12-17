@@ -12,6 +12,7 @@ const argv = process.argv.slice(2);
 const api = (argv.find((a) => !a.startsWith('--')) || '').replace(/\/$/, '');
 const ONLY_PAGE = argv.includes('--solo-pagina');
 const SITE = 'https://osu-coach.osucoach.workers.dev';
+const BACKUP = 'https://osu-sensei-api.vercel.app';
 const published = ONLY_PAGE ? await loadParts(async (p) => (await fetch(`${SITE}/${p}?t=${Date.now()}`, { cache: 'no-store' })).json()) : null;
 if (ONLY_PAGE && !published?.maps?.length) throw new Error('No pude bajar la base publicada');
 const root = new URL('../', import.meta.url);
@@ -25,7 +26,8 @@ await mkdir(new URL('data/', dist), { recursive: true });
 for (const f of SITE_FILES) {
   await copyFile(new URL(`web/${f}`, root), new URL(f, dist));
 }
-await writeFile(new URL('config.js', dist), `window.COACH_API = ${JSON.stringify(api)};\n`);
+// COACH_API_BACKUP: servidor de repuesto (backup/, en Vercel) por si el de Cloudflare no contesta
+await writeFile(new URL('config.js', dist), `window.COACH_API = ${JSON.stringify(api)};\nwindow.COACH_API_BACKUP = ${JSON.stringify(api ? BACKUP : '')};\n`);
 // index.html carga config.js antes que app.js. lib.js se guarda 1 h en el navegador: con ?v=<huella> se baja
 // el nuevo apenas se publica (si no, app.js nuevo + lib.js viejo = cosas que faltan, como habilidades nuevas).
 const libV = createHash('md5').update(await readFile(new URL('lib.js', dist))).digest('hex').slice(0, 8);

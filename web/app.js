@@ -78,7 +78,10 @@
   // Se reintenta solo, esperando cada vez más (2, 4 y 8 segundos); onWait avisa para mostrar "osu! está ocupado…".
   async function fetchOsu(p, onWait) {
     for (let i = 0; ; i++) {
-      const r = await fetch(apiUrl(p));
+      let r = await fetch(apiUrl(p)).catch(() => null);
+      // Servidor de repuesto (config.js: COACH_API_BACKUP) si el de Cloudflare no contesta o da error
+      if ((!r || r.status >= 500) && window.COACH_API_BACKUP) r = await fetch(`${window.COACH_API_BACKUP.replace(/\/$/, '')}/api/${p}`).catch(() => r);
+      if (!r) throw new Error(t('No hay conexión.'));
       if (r.status !== 502 || i >= 3) return r;
       const j = await r.clone().json().catch(() => ({}));
       if (!/429/.test(j.error ?? '')) return r;

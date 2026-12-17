@@ -37,6 +37,17 @@ jobs:
 
       - run: npm ci
 
+      # Si esta versión ya se publicó a medias (una corrida anterior falló), se borran sus archivos para volver a subirlos.
+      - name: Limpiar versión a medias
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="app-v$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          for a in $(gh release view "$TAG" --json assets -q '.assets[].name' 2>/dev/null); do
+            echo "borrando $a"; gh release delete-asset "$TAG" "$a" -y
+          done
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

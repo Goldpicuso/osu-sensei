@@ -31,6 +31,8 @@ static OSU: RwLock<Option<PathBuf>> = RwLock::new(None);
 fn osu_dir() -> Option<PathBuf> {
     OSU.read().unwrap().clone()
 }
+// Carpeta de osu!lazer elegida a mano (si no, se busca en el lugar de siempre).
+static LAZER: RwLock<Option<PathBuf>> = RwLock::new(None);
 fn ctx() -> &'static Ctx {
     CTX.get().expect("ctx")
 }
@@ -39,12 +41,26 @@ fn ctx() -> &'static Ctx {
 fn looks_like_osu(d: &Path) -> bool {
     d.join("osu!.exe").is_file() || d.join("Songs").is_dir()
 }
+// La carpeta de datos de lazer: tiene "files" (los archivos con nombre raro) y client.realm (su base).
+fn looks_like_lazer(d: &Path) -> bool {
+    d.join("files").is_dir() && (d.join("client.realm").is_file() || d.join("framework.ini").is_file())
+}
+
+/// settings.json: lo elegido a mano (osuDir, lazerDir).
+fn settings(data: &Path) -> Value {
+    fs::read_to_string(data.join("settings.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| json!({}))
+}
+fn save_setting(key: &str, val: &Path) {
+    let data = &ctx().data;
+    let mut s = settings(data);
+    if !s.is_object() { s = json!({}); }
+    s[key] = json!(val.to_string_lossy());
+    let _ = fs::write(data.join("settings.json"), s.to_string());
+}
 
 fn find_osu_dir(data: &Path) -> Option<PathBuf> {
     // 1) elegida a mano (settings.json)  2) OSU_DIR  3) lugares habituales en todos los discos
-    let saved = fs::read_to_string(data.join("settings.json")).ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v["osuDir"].as_str().map(PathBuf::from));
+    let saved = settings(data)["osuDir"].as_str().map(PathBuf::from);
     let mut cands: Vec<PathBuf> = saved.into_iter().collect();
     if let Ok(d) = std::env::var("OSU_DIR") { cands.push(d.into()); }
     #[cfg(windows)]
@@ -77,6 +93,7 @@ fn find_osu_dir(data: &Path) -> Option<PathBuf> {
 
 /// Carpeta de datos de osu!lazer: %APPDATA%\osu en Windows; en Linux ~/.local/share/osu (o la de Flatpak).
 fn lazer_dir(sub: &str) -> Option<PathBuf> {
+    if let Some(d) = LAZER.read().unwrap().clone() { return Some(d.join(sub)).filter(|d| d.is_dir()); }
     #[cfg(windows)]
     let roots: Vec<PathBuf> = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("osu")).into_iter().collect();
     #[cfg(not(windows))]
@@ -390,7 +407,8 @@ fn api(app: &AppHandle, req: &Request<Vec<u8>>, parts: &[String], query: &str) -
             // try_lock: mientras se arma el índice no hay que esperar
             let n = INDEX.try_read().ok().and_then(|g| g.as_ref().map(|i| i.by_md5.len())).unwrap_or(0);
             json_res(200, json!({ "local": true, "desktop": true, "online": true,
-                "osuDir": osu_dir().map(|p| p.to_string_lossy().into_owned()), "mapsIndexed": n }))
+                "osuDir": osu_dir().map(|p| p.to_string_lossy().into_owned()),
+                "lazerDir": lazer_dir("").map(|p| p.to_string_lossy().trim_end_matches(['/', '\\']).to_string()), "mapsIndexed": n }))
         }
         "owned" => json_res(200, json!({ "md5s": owned_md5s() })),
         "applogin" => match app_login(app.clone()) {
@@ -554,13 +572,18 @@ fn download(app: &AppHandle, set: &str) -> Res {
 
 // ---------- elegir la carpeta de osu! a mano ----------
 fn pick_osu(app: &AppHandle) -> Res {
-    let picked = app.dialog().file().set_title("Elegí la carpeta de osu! (donde está osu!.exe)").blocking_pick_folder();
+    let picked = app.dialog().file().set_title("Elegí la carpeta de osu! (donde está osu!.exe) o la de osu!lazer").blocking_pick_folder();
     let Some(p) = picked.and_then(|f| f.into_path().ok()) else { return json_res(200, json!({ "ok": false, "cancel": true })) };
-    if !looks_like_osu(&p) {
-        return json_res(200, json!({ "ok": false, "error": "Esa carpeta no parece la de osu!: tiene que tener osu!.exe o la carpeta Songs." }));
+    if looks_like_osu(&p) {
+        save_setting("osuDir", &p);
+        *OSU.write().unwrap() = Some(p.clone());
+    } else if looks_like_lazer(&p) {
+        save_setting("lazerDir", &p);
+        *LAZER.write().unwrap() = Some(p.clone());
+        *LAZER_AT.lock().unwrap() = None; // revisar lazer de nuevo ya
+    } else {
+        return json_res(200, json!({ "ok": false, "error": "Esa carpeta no parece la de osu!: tiene que tener osu!.exe o la carpeta Songs (o ser la carpeta de osu!lazer)." }));
     }
-    let _ = fs::write(ctx().data.join("settings.json"), json!({ "osuDir": p.to_string_lossy() }).to_string());
-    *OSU.write().unwrap() = Some(p.clone());
     *INDEX.write().unwrap() = None; // se vuelve a armar con la carpeta nueva
     std::thread::spawn(|| { lookup(""); });
     json_res(200, json!({ "ok": true, "osuDir": p.to_string_lossy() }))
@@ -651,6 +674,7 @@ fn main() {
             fs::create_dir_all(&data)?;
             let osu = find_osu_dir(&data);
             *OSU.write().unwrap() = osu;
+            *LAZER.write().unwrap() = settings(&data)["lazerDir"].as_str().map(PathBuf::from).filter(|d| looks_like_lazer(d));
             let _ = CTX.set(Ctx { data });
             std::thread::spawn(|| { lookup(""); }); // arma el índice de mapas en segundo plano
             let (h1, h2) = (app.handle().clone(), app.handle().clone());

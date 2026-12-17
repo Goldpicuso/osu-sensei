@@ -94,7 +94,7 @@
   async function checkLocal() {
     try {
       const j = await (await fetch(apiUrl('status'))).json();
-      state.local = !!j.local; state.desktop = !!j.desktop; state.osuDir = j.osuDir ?? null; state.online = true;
+      state.local = !!j.local; state.desktop = !!j.desktop; state.osuDir = j.osuDir ?? null; state.lazerDir = j.lazerDir ?? null; state.online = true;
     } catch { state.local = false; state.desktop = false; state.online = false; }
   }
 
@@ -1876,11 +1876,14 @@
   function renderOsuDir() {
     let foot = $('#osuDir');
     if (!foot) { foot = document.createElement('div'); foot.id = 'osuDir'; $('footer').appendChild(foot); }
+    // Con solo osu!lazer no hay carpeta de stable: se muestra la de lazer (sus partidas se ven si exportás el replay).
     foot.innerHTML = state.osuDir
       ? `${t('Carpeta de osu!: {x}', { x: esc(state.osuDir) })} · <a href="#" data-pickosu>${t('cambiar')}</a>`
-      : `<a href="#" data-pickosu>${t('Elegir la carpeta de osu!')}</a>`;
+      : state.lazerDir
+        ? `${t('osu!lazer: {x}', { x: esc(state.lazerDir) })} · <a href="#" data-pickosu>${t('cambiar')}</a> · ${t('para ver una partida, exportá el replay desde lazer')}`
+        : `<a href="#" data-pickosu>${t('Elegir la carpeta de osu!')}</a>`;
     $('#osuBar')?.remove();
-    if (!state.osuDir) {
+    if (!state.osuDir && !state.lazerDir) {
       $('main').insertAdjacentHTML('afterbegin', `<div id="osuBar" class="osubar">
         <span>${t('No encontré tu carpeta de osu!. Elegila para ver tus replays, skins y mapas.')}</span>
         <button class="btn pri" data-pickosu>${t('Elegir carpeta')}</button></div>`);

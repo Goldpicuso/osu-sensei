@@ -108,7 +108,7 @@ const batch = todo.slice(0, MAX_NEW);
 console.log(`Cambios: ${removed} sacados (graveyard), ${updated} con estado nuevo, ${todo.length} para bajar (esta vez: ${batch.length}).`);
 
 const decoder = new BeatmapDecoder();
-let added = 0, fails = 0, md5Diff = 0;
+let added = 0, fails = 0, md5Diff = 0, oldFails = 0; // oldFails: errores en ranked/loved (los que completan el rango)
 for (const meta of batch) {
   try {
     const { text, md5: got } = await downloadOsuMd5(meta.beatmapId);
@@ -122,7 +122,7 @@ for (const meta of batch) {
     try { p = mapPp(text); } catch { /* sin pp */ }
     rows.set(meta.beatmapId, toRow({ ...fp, ...meta, md5 }, p, meta.stars));
     added++;
-  } catch (e) { fails++; console.log(`  error en ${meta.beatmapId}: ${e.message}`); warn(`Mapa ${meta.beatmapId} (${meta.status}, ${meta.stars}★): ${e.message}`); }
+  } catch (e) { fails++; if (!VOLATILE.has(meta.status)) oldFails++; console.log(`  error en ${meta.beatmapId}: ${e.message}`); warn(`Mapa ${meta.beatmapId} (${meta.status}, ${meta.stars}★): ${e.message}`); }
   if ((added + fails) % 200 === 0) console.log(`  ${added + fails}/${batch.length} · ${Math.round((Date.now() - t0) / 60000)} min`);
 }
 
@@ -169,7 +169,7 @@ const neverAsked = [...sets.values()].filter((s) => s.day === -1).length;
 console.log(`Tags: ${tagged} sets actualizados (${md5Fixed} md5 corregidos), ${tagFails} errores · quedan ${Math.max(0, neverAsked - tagged)} sets sin pedir nunca.`);
 
 const changed = removed + updated + added + tagged > 0;
-if (pub.range !== RANGE && (todo.length > batch.length || fails)) warn(`Rango ${RANGE} sin completar: faltan ${todo.length - batch.length} para la próxima, ${fails} errores.`);
+if (pub.range !== RANGE && (todo.length > batch.length || oldFails)) warn(`Rango ${RANGE} sin completar: faltan ${todo.length - batch.length} para la próxima, ${oldFails} errores en ranked/loved.`);
 console.log(`Listo: +${added} nuevos (${md5Diff} con un .osu distinto al de osu!), ${fails} errores, ${removed} sacados, ${updated} actualizados · ${rows.size} en la base · faltan ${todo.length - batch.length} para la próxima.`);
 
 // ---------- 4) dist/ ----------
@@ -181,8 +181,9 @@ if (changed) {
   for (const f of files) await writeFile(new URL(f, dist), await get(f));
   await writeFile(new URL('files.json', dist), JSON.stringify(files));
   await writeFile(new URL('_headers', dist), HEADERS);
-  // el rango queda marcado como completo recién cuando no falta bajar nada
-  const parts = splitData(makeData([...rows.values()], tagNames, todo.length - batch.length === 0 && fails === 0 ? RANGE : pub.range ?? '4.5-8'));
+  // el rango queda marcado como completo recién cuando no falta bajar nada (los qualified/pending que fallan
+  // no cuentan: no son parte del relleno de ranked viejos y se vuelven a intentar en cada corrida igual)
+  const parts = splitData(makeData([...rows.values()], tagNames, todo.length - batch.length === 0 && oldFails === 0 ? RANGE : pub.range ?? '4.5-8'));
   for (const [p, text] of parts) await writeFile(new URL(p, dist), text);
   console.log(`dist/ listo · ${parts.map(([p, t]) => `${p} ${(t.length / 1e6).toFixed(1)} MB`).join(' · ')}`);
 }

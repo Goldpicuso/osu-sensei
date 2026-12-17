@@ -2,6 +2,7 @@
 // Lee OSU_CLIENT_ID y OSU_CLIENT_SECRET del archivo .env del proyecto.
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { get as httpsGet } from 'node:https';
 
 const BASE = 'https://osu.ppy.sh';
 const UA = 'osu-coach (herramienta de práctica, en desarrollo)';
@@ -73,14 +74,31 @@ export async function downloadOsu(beatmapId) {
   return (await downloadOsuMd5(beatmapId)).text;
 }
 
+const getLenient = (url, id) => new Promise((ok, fail) => {
+  httpsGet(url, { headers: { 'User-Agent': UA }, insecureHTTPParser: true }, (res) => {
+    if (res.statusCode !== 200) { res.resume(); return fail(new Error(`Descarga ${res.statusCode} del mapa ${id}`)); }
+    const parts = [];
+    res.on('data', (c) => parts.push(c)).on('end', () => ok(Buffer.concat(parts))).on('error', fail);
+  }).on('error', fail);
+});
+
 // El .osu y su md5. El md5 sale de los bytes tal cual: muchos .osu empiezan con una marca invisible (BOM)
 // que se pierde al pasarlos a texto, y con el texto el md5 da distinto al de osu! (el que usan los replays).
 export async function downloadOsuMd5(beatmapId) {
   return withRetry(async () => {
     await throttle(1000);
-    const res = await fetch(`${BASE}/osu/${beatmapId}`, { headers: { 'User-Agent': UA } });
-    if (!res.ok) throw new Error(`Descarga ${res.status} del mapa ${beatmapId}`);
-    const bytes = Buffer.from(await res.arrayBuffer());
+    const url = `${BASE}/osu/${beatmapId}`;
+    let bytes;
+    try {
+      const res = await fetch(url, { headers: { 'User-Agent': UA } });
+      if (!res.ok) throw new Error(`Descarga ${res.status} del mapa ${beatmapId}`);
+      bytes = Buffer.from(await res.arrayBuffer());
+    } catch (e) {
+      // Algunos mapas vienen con caracteres raros en el nombre del archivo (cabecera Content-Disposition) y
+      // fetch los rechaza (HPE_INVALID_HEADER_TOKEN, al menos en Node 22): se baja con un lector más tolerante.
+      if (e.cause?.code !== 'HPE_INVALID_HEADER_TOKEN') throw e;
+      bytes = await getLenient(url, beatmapId);
+    }
     return { text: bytes.toString('utf8').replace(/^﻿/, ''), md5: createHash('md5').update(bytes).digest('hex') };
   });
 }

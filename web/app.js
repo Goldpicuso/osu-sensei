@@ -1644,7 +1644,8 @@
     return { stars: 4.5, bpm: 180, dt: false, from: null };
   }
 
-  function buildPlan(db, foci, why, level) {
+  // size: mapas por sesión (4 a 6): uno para calentar, el desafío, y el resto del foco del día.
+  function buildPlan(db, foci, why, level, size = 4) {
     const pool = poolFor(db, level.dt), nudge = starNudge();
     const ex = new Set(Object.keys(feedback)), sets = new Set(); // nada que marcaste, y ningún set repetido en la semana
     // deltas: estrellas de más o de menos; si con la primera no hay mapas (p. ej. calentar a nivel bajo), prueba la siguiente.
@@ -1662,11 +1663,11 @@
       const id = foci[fi];
       return { focus: id, maps: [
         ...pick(id, [-0.7, -0.45, -0.25], 1).map((md5) => ({ md5, r: 'warm' })),
-        ...pick(id, [0], 2).map((md5) => ({ md5, r: 'focus' })),
+        ...pick(id, [0], size - 2).map((md5) => ({ md5, r: 'focus' })),
         ...pick(id, [0.5, 0.3], 1).map((md5) => ({ md5, r: 'push' })),
       ] };
     });
-    return { start: Date.now(), foci, why, level: { stars: level.stars, bpm: level.bpm, dt: level.dt }, days, done: {} };
+    return { start: Date.now(), foci, why, level: { stars: level.stars, bpm: level.bpm, dt: level.dt }, size, days, done: {} };
   }
 
   // Cómo cambiaron tus puntajes desde que empezaste el plan: los replays jugados desde ese día contra el mes de antes.
@@ -1705,7 +1706,7 @@
       <div class="planbar"><i id="planBarFill" style="width:${total ? (100 * done) / total : 0}%"></i></div>
       <div class="muted planmeta" id="planCount">${t('{d} de {n} mapas jugados', { d: done, n: total })}</div>
       ${p.foci.some((id) => p.why?.[id]) ? `<ul class="planwhy">${p.foci.filter((id) => p.why?.[id]).map((id) => `<li><b>${esc(focusName(id))}</b> — ${esc(whyText(p.why[id]))}</li>`).join('')}</ul>` : ''}
-      <p class="planhow">${t('Cada sesión: un mapa para calentar, dos del foco del día y un desafío un poco más difícil. Jugalos en orden y tildá cada uno cuando lo termines (no hace falta pasarlo).')}</p>
+      <p class="planhow">${t('Cada sesión: un mapa para calentar, {n} del foco del día y un desafío un poco más difícil. Jugalos en orden y tildá cada uno cuando lo termines (no hace falta pasarlo).', { n: (p.size ?? 4) - 2 })}</p>
       <div class="plansince">${since.parts.length
         ? `${t('Desde que empezaste el plan ({n} replays):', { n: since.n })} ${since.parts.map((x) => `<span>${esc(skName(x.id).toLowerCase())} <b style="color:${col(x.d)}">${signed(x.d)}</b></span>`).join(', ')}`
         : t('Analizá replays mientras seguís el plan y acá vas a ver si mejora lo que estás practicando.')}</div>
@@ -1745,7 +1746,7 @@
     const box = $('#plan-box'), { mine } = myHist();
     if (!planSetup?.picked) {
       const sug = suggestFoci(mine), lv = planLevel(mine);
-      planSetup = { picked: sug.map((x) => x.id), why: Object.fromEntries(sug.map((x) => [x.id, x.why])), n: Math.min(30, mine.length), stars: lv.stars, bpm: lv.bpm, dt: lv.dt, from: lv.from };
+      planSetup = { picked: sug.map((x) => x.id), why: Object.fromEntries(sug.map((x) => [x.id, x.why])), n: Math.min(30, mine.length), stars: lv.stars, bpm: lv.bpm, dt: lv.dt, from: lv.from, size: plan?.size ?? 4 };
     }
     const S = planSetup;
     const intro = S.n
@@ -1765,6 +1766,9 @@
         <label for="planBpm">BPM</label><input id="planBpm" type="number" step="1" min="60" max="400" value="${Math.round(S.bpm)}">
         <div class="seg" id="planMods" role="group" aria-label="Mods"><button type="button" class="btn${S.dt ? '' : ' on'}" data-pmod="nm">${t('Sin mods')}</button><button type="button" class="btn${S.dt ? ' on' : ''}" data-pmod="dt">DT</button></div>
         <span class="sep"></span>
+        <span class="lbl">${t('Mapas por sesión:')}</span>
+        <div class="seg" id="planSize" role="group">${[4, 5, 6].map((n) => `<button type="button" class="btn${S.size === n ? ' on' : ''}" data-psize="${n}">${n}</button>`).join('')}</div>
+        <span class="sep"></span>
         <button class="btn pri" id="planGo"${S.picked.length ? '' : ' disabled'}>${t('Armar mi plan de la semana')}</button>
         ${plan ? `<button class="btn" id="planBack">${t('Volver a mi plan')}</button>` : ''}
       </div>
@@ -1780,6 +1784,11 @@
       else { S.picked.push(id); if (S.picked.length > PLAN_MAX) S.picked.shift(); }
       renderPlanSetup();
     };
+    $('#planSize').onclick = (e) => {
+      const b = e.target.closest('[data-psize]'); if (!b) return;
+      S.size = Number(b.dataset.psize);
+      $$('#planSize [data-psize]').forEach((x) => x.classList.toggle('on', x === b));
+    };
     $('#planMods').onclick = (e) => {
       const b = e.target.closest('[data-pmod]'); if (!b) return;
       readLevel();
@@ -1792,7 +1801,7 @@
       const go = $('#planGo');
       go.disabled = true; go.textContent = t('Cargando la base de mapas…');
       const db = await loadDb();
-      plan = buildPlan(db, S.picked.slice(0, PLAN_MAX), Object.fromEntries(S.picked.filter((id) => S.why[id]).map((id) => [id, S.why[id]])), { stars: S.stars, bpm: S.bpm, dt: S.dt });
+      plan = buildPlan(db, S.picked.slice(0, PLAN_MAX), Object.fromEntries(S.picked.filter((id) => S.why[id]).map((id) => [id, S.why[id]])), { stars: S.stars, bpm: S.bpm, dt: S.dt }, S.size);
       savePlan();
       planSetup = null;
       renderPlan();

@@ -29,6 +29,8 @@ const MIN = Number(opt('min', 3.5)), MAX = Number(opt('max', 99)), MAX_NEW = Num
 const dist = pathToFileURL(resolve(opt('out', 'dist')) + '/');
 const VOLATILE = new Set(['qualified', 'pending', 'wip']);
 const t0 = Date.now();
+// En GitHub Actions, un aviso que se ve en el resumen público de la corrida (los logs piden iniciar sesión).
+const warn = (msg) => { if (process.env.GITHUB_ACTIONS) console.log(`::warning title=update-maps::${msg.replace(/\r?\n/g, ' ')}`); };
 
 const get = async (path, as = 'text') => {
   const r = await fetch(`${site}/${path}?t=${Date.now()}`, { cache: 'no-store' }); // ?t=: sin caché de Cloudflare
@@ -120,7 +122,7 @@ for (const meta of batch) {
     try { p = mapPp(text); } catch { /* sin pp */ }
     rows.set(meta.beatmapId, toRow({ ...fp, ...meta, md5 }, p, meta.stars));
     added++;
-  } catch (e) { fails++; console.log(`  error en ${meta.beatmapId}: ${e.message}`); }
+  } catch (e) { fails++; console.log(`  error en ${meta.beatmapId}: ${e.message}`); warn(`Mapa ${meta.beatmapId} (${meta.status}, ${meta.stars}★): ${e.message}`); }
   if ((added + fails) % 200 === 0) console.log(`  ${added + fails}/${batch.length} · ${Math.round((Date.now() - t0) / 60000)} min`);
 }
 
@@ -167,6 +169,7 @@ const neverAsked = [...sets.values()].filter((s) => s.day === -1).length;
 console.log(`Tags: ${tagged} sets actualizados (${md5Fixed} md5 corregidos), ${tagFails} errores · quedan ${Math.max(0, neverAsked - tagged)} sets sin pedir nunca.`);
 
 const changed = removed + updated + added + tagged > 0;
+if (pub.range !== RANGE && (todo.length > batch.length || fails)) warn(`Rango ${RANGE} sin completar: faltan ${todo.length - batch.length} para la próxima, ${fails} errores.`);
 console.log(`Listo: +${added} nuevos (${md5Diff} con un .osu distinto al de osu!), ${fails} errores, ${removed} sacados, ${updated} actualizados · ${rows.size} en la base · faltan ${todo.length - batch.length} para la próxima.`);
 
 // ---------- 4) dist/ ----------

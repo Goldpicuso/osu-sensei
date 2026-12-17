@@ -7,6 +7,10 @@
   "observability": {
     "enabled": true
   },
+  // Antes de publicar: no deja pisar la base publicada con una dist/ vieja (ver tools/check-dist.js)
+  "build": {
+    "command": "node tools/check-dist.js"
+  },
   "assets": {
     "directory": "dist"
   }

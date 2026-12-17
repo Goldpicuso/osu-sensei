@@ -25,6 +25,11 @@ Para no perder nada, antes corré `node tools/fetch-ranked.js` (baja solo lo que
 Además, la base armada desde `cache/` sale **sin los tags de osu!** (votados por jugadores): la actualización automática
 los vuelve a pedir de a poco (unos días). Por eso, para cambios de la página usá siempre `--solo-pagina`.
 
+**Freno:** `npx wrangler deploy` corre antes `tools/check-dist.js` (`build` en `wrangler.jsonc`) y no publica si la base
+de `dist/` es más vieja que la publicada o tiene más de 500 mapas menos (pasó: una `dist/` vieja pisó ~8.600 mapas
+que había sumado la actualización automática). Si de verdad querés pisarla: `DEPLOY_FORCE=1 npx wrangler deploy`.
+Si ya pasó, se vuelve a la versión anterior con `npx wrangler deployments list` y `npx wrangler rollback <id>`.
+
 ## Tags de osu! (votados por jugadores)
 
 La actualización automática también pide los tags de cada set (`/api/v2/beatmapsets/{id}`, campo `top_tag_ids` de cada

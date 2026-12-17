@@ -27,18 +27,36 @@ async function retry429(go) {
   return r;
 }
 
-let token = null, tokenExp = 0; // vive mientras la instancia del worker esté caliente
+// El token dura ~1 día. Se guarda en memoria (por copia del worker) y en la caché de Cloudflare
+// (compartida por todas las copias del mismo lugar), así no se le pide uno nuevo a osu! a cada rato:
+// pedir muchos seguidos hace que osu! conteste 429 y deje la página sin perfiles.
+let token = null, tokenExp = 0;
+const TOKEN_KEY = new Request('https://cache.osu-coach/oauth-token');
+const COOLDOWN_KEY = new Request('https://cache.osu-coach/oauth-token-429');
 
 async function getToken(env) {
   if (token && Date.now() < tokenExp - 60000) return token;
+  const cache = caches.default;
+  const hit = await cache.match(TOKEN_KEY);
+  if (hit) {
+    const j = await hit.json();
+    if (Date.now() < j.exp - 60000) { token = j.token; tokenExp = j.exp; return token; }
+  }
+  // Si osu! nos frenó hace poco, no insistimos (insistir alarga el freno)
+  if (await cache.match(COOLDOWN_KEY)) throw new Error('token 429: osu! está frenando los pedidos');
   const r = await retry429(() => fetch(`${BASE}/oauth/token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': UA },
     body: JSON.stringify({ client_id: Number(env.OSU_CLIENT_ID), client_secret: env.OSU_CLIENT_SECRET, grant_type: 'client_credentials', scope: 'public' }),
   }));
-  if (!r.ok) throw new Error(`token ${r.status}: ${(await r.text()).slice(0, 120)}`);
+  if (!r.ok) {
+    if (r.status === 429) await cache.put(COOLDOWN_KEY, new Response('1', { headers: { 'Cache-Control': 'max-age=60' } }));
+    throw new Error(`token ${r.status}: ${(await r.text()).slice(0, 120)}`);
+  }
   const j = await r.json();
   token = j.access_token; tokenExp = Date.now() + j.expires_in * 1000;
+  const ttl = Math.max(60, j.expires_in - 120);
+  await cache.put(TOKEN_KEY, new Response(JSON.stringify({ token, exp: tokenExp }), { headers: { 'Content-Type': 'application/json', 'Cache-Control': `max-age=${ttl}` } }));
   return token;
 }
 
@@ -47,6 +65,7 @@ async function api(env, path, params = {}) {
   for (const [k, v] of Object.entries(params)) if (v != null) url.searchParams.set(k, v);
   const auth = `Bearer ${await getToken(env)}`;
   const r = await retry429(() => fetch(url, { headers: { Authorization: auth, Accept: 'application/json', 'User-Agent': UA } }));
+  if (r.status === 401) { token = null; tokenExp = 0; await caches.default.delete(TOKEN_KEY); } // token vencido: el próximo pedido saca otro
   if (!r.ok) { const e = new Error(`API ${r.status}`); e.status = r.status; throw e; }
   return r.json();
 }

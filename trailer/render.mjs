@@ -2,7 +2,7 @@
 // Uso: node render.mjs v           → osu-sensei-trailer-vertical.mp4  (1080x1920, TikTok)
 //      node render.mjs h           → osu-sensei-trailer-16x9.mp4          (1920x1080, Reddit/Discord/GitHub)
 //      node render.mjs v stills 1.2 5 9.8   → shots/still-v-<t>.jpg (cuadros sueltos para revisar)
-//      CUT=06 node render.mjs v|h           → el trailer de la actualización 0.4 → 0.6 (comp-06.html)
+//      CUT=06 node render.mjs v|h           → el trailer de la actualización 0.4 → 0.6 (comp-06.html); CUT=07 → 0.6 → 0.7
 //                                             → osu-sensei-0.6-update-vertical.mp4 / -16x9.mp4
 import { chromium } from 'playwright-core';
 import { createServer } from 'node:http';
@@ -17,7 +17,7 @@ const FPS = 30;
 const CUT = process.env.CUT || '';
 const COMP = CUT ? `comp-${CUT}.html` : 'comp.html';
 const REC = `rec${CUT}/${O}`;
-const NAME = CUT ? 'osu-sensei-0.6-update' : 'osu-sensei-trailer';
+const NAME = CUT ? `osu-sensei-0.${Number(CUT)}-update` : 'osu-sensei-trailer'; // CUT=06 → osu-sensei-0.6-update
 const MUSIC = `out/music${CUT}-${O}.wav`;
 const [W, H] = O === 'v' ? [1080, 1920] : [1920, 1080];
 const ROOT = fileURLToPath(new URL('..', import.meta.url)); // carpeta del proyecto (para ../web/logo.svg)

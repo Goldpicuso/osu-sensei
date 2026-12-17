@@ -69,5 +69,28 @@ Todos los datos son reales, de replays de Goldpicuso:
 - Chokes y música en el visor: Atarayo – Kyokuya [Moonlight].
 - Según el tipo de mapa: análisis completo de los últimos 50 replays. "Para sumar pp": perfil de Goldpicuso.
 
+## Trailer de la actualización (0.6 → 0.7)
+
+- `osu-sensei-0.7-update-16x9.mp4` y `osu-sensei-0.7-update-vertical.mp4`, ~46 s.
+- Escenas: gancho ("Are you actually getting better?"), título, Tu progreso, Antes → Ahora (comparar dos replays),
+  plan de práctica, intentos por mapa, nuevos esta semana, Empezando ("easier steps: maps coming soon!"),
+  tres cortes rápidos (teclas en vivo, ruso, Windows y Linux) y cierre.
+- Archivos propios: `timeline-07.js`, `record-07.mjs` (graba en `rec07/`), `comp-07.html`.
+
+```
+node record-07.mjs v                 (todas las tomas, de la página publicada → rec07/v/)
+node record-07.mjs h
+node record-07.mjs v attempts        (intentos por mapa: con la web local, node ../tools/serve.js 5173)
+node record-07.mjs h attempts
+CUT=07 node render.mjs v             (→ osu-sensei-0.7-update-vertical.mp4)
+CUT=07 node render.mjs h             (→ osu-sensei-0.7-update-16x9.mp4)
+```
+
+Datos reales de Goldpicuso:
+- Tu progreso y el plan: historial armado con el análisis completo de los últimos 50 replays (45 entran).
+- Antes → Ahora: Pist*SMILE NonStoP!! [apoqalypse], 15/12 a las 15:15 y 15:16 (UR 164.4 → 147.9, misses 22 → 19).
+- Intentos por mapa: Hoshi Syoko [Collab Expert!], 14/5 (90.5 %) y 24/5 (93.6 %). Para que el plan los cuente, la toma
+  pone el reloj de la página el 25/5/2026, arma un plan con fecha 13/5 y le pone ese mapa en la primera sesión.
+
 El logo y el nombre de osu! aparecen solo como referencia al juego; el final dice
 "fan-made project · not affiliated with osu! or ppy". Las portadas de los mapas son las que muestra la página.

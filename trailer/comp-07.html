@@ -1,0 +1,549 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>osu!sensei 0.7 update trailer</title>
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@700;800;900&display=swap" rel="stylesheet">
+<style>html,body{margin:0;background:#131118;overflow:hidden}canvas{display:block}</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<script type="module">
+// Trailer de la actualización 0.6 → 0.7. Arma cada cuadro en un canvas; render.mjs (con CUT=07) llama a renderAt(t).
+// Abrilo con ?o=v (vertical 1080x1920) o ?o=h (horizontal 1920x1080); con &play=1 se reproduce solo.
+import { BEAT, BAR, SCENES, DURATION, HOOK_WORDS, TITLE_POPS, QUICK, FINAL_HIT } from './timeline-07.js';
+
+const O = new URLSearchParams(location.search).get('o') || 'v';
+const V = O === 'v';
+const W = V ? 1080 : 1920, H = V ? 1920 : 1080;
+const cv = document.getElementById('cv'); cv.width = W; cv.height = H;
+const g = cv.getContext('2d');
+const PINK = '#ff66aa', PURPLE = '#c94bff', TEXT = '#ece8f4', MUTED = '#9a93a8', BG = '#131118', RED = '#ff5566', GREEN = '#88dd55', BLUE = '#66ccff', PANEL = '#211d29';
+const SITE = 'osu-coach.osucoach.workers.dev';
+const FONT = (w, s) => `${w} ${s}px Nunito, system-ui, sans-serif`;
+
+// ---------- utilidades ----------
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+const lerp = (a, b, k) => a + (b - a) * k;
+const easeOut = (x) => 1 - Math.pow(1 - clamp(x), 3);
+const easeInOut = (x) => { x = clamp(x); return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
+const back = (x) => { x = clamp(x); const c = 1.6; return 1 + (c + 1) * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2); }; // rebote suave
+const rr = (x, y, w, h, r) => { g.beginPath(); g.roundRect(x, y, w, h, r); };
+const lerpRect = (a, b, k) => ({ x: lerp(a.x, b.x, k), y: lerp(a.y, b.y, k), w: lerp(a.w, b.w, k), h: lerp(a.h, b.h, k) });
+const hash = (n) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+
+// ---------- grabaciones ----------
+const metas = {};
+for (const c of ['progress', 'compare', 'plan', 'attempts', 'newweek', 'start', 'keys', 'ru', 'linux']) {
+  try { metas[c] = await (await fetch(`rec07/${O}/${c}/meta.json`)).json(); } catch { /* falta la toma */ }
+}
+const cache = new Map();
+function img(src) {
+  let p = cache.get(src);
+  if (!p) {
+    const im = new Image(); im.src = src;
+    p = im.decode().then(() => im, () => null);
+    cache.set(src, p);
+    if (cache.size > 90) cache.delete(cache.keys().next().value);
+  }
+  return p;
+}
+const frameIdx = (clip, tc) => { const m = metas[clip]; return clamp(Math.round(tc * m.fps), 0, m.frames - 1); };
+const clipFrame = (clip, tc) => `rec07/${O}/${clip}/f_${String(frameIdx(clip, tc)).padStart(5, '0')}.jpg`;
+const px = (m, r) => ({ x: r.x * m.dsf, y: r.y * m.dsf, w: r.w * m.dsf, h: r.h * m.dsf });
+function fit(m, r, a, pad = 0) {
+  const CW = m.w * m.dsf, CH = m.h * m.dsf;
+  let { x, y, w, h } = { x: r.x - pad, y: r.y - pad, w: r.w + pad * 2, h: r.h + pad * 2 };
+  if (w / h < a) { const nw = h * a; x -= (nw - w) / 2; w = nw; } else { const nh = w / a; y -= (nh - h) / 2; h = nh; }
+  if (w > CW) { const k = CW / w; w *= k; h *= k; }
+  if (h > CH) { const k = CH / h; w *= k; h *= k; }
+  x = clamp(x, 0, CW - w); y = clamp(y, 0, CH - h);
+  return { x, y, w, h };
+}
+// zoom a un rectángulo, pero sin agrandar más de `max` veces (para que no se vea borroso)
+function zoomTo(m, r, dest, max = 1.75) {
+  const minW = dest.w / max;
+  let z = fit(m, r, dest.w / dest.h);
+  if (z.w < minW) { const cx = z.x + z.w / 2, cy = z.y + z.h / 2; z = fit(m, { x: cx - minW / 2, y: cy - minW / 2 * dest.h / dest.w, w: minW, h: minW * dest.h / dest.w }, dest.w / dest.h); }
+  return z;
+}
+// la página entera
+const whole = (m, dest = CARD, top = 0) => { const fw = 1; return fit(m, { x: m.w * m.dsf * (1 - fw) / 2, y: m.h * m.dsf * top, w: m.w * m.dsf * fw, h: m.h * m.dsf * 0.85 }, dest.w / dest.h); };
+
+// ---------- diseño ----------
+const CARD = V ? { x: 60, y: 520, w: 960, h: 1300 } : { x: 250, y: 200, w: 1420, h: 799 };
+// visor (4:3): en vertical va arriba y abajo queda lugar para teclas, leyenda y datos
+const VCARD = V ? { x: 60, y: 470, w: 960, h: 720 } : CARD;
+const BELOW = VCARD.y + VCARD.h; // en vertical: donde termina el visor
+const CAP = V ? { y: 250, size: 92, max: 980, lh: 108 } : { y: 112, size: 66, max: 1700, lh: 76 };
+
+// Fondo: oscuro, brillos rosa/violeta y anillos como círculos de aproximación
+function background(t, strength = 1) {
+  g.fillStyle = BG; g.fillRect(0, 0, W, H);
+  const blobs = [[0.2, 0.15, PINK, 0.2], [0.85, 0.35, PURPLE, 0.2], [0.4, 0.9, PINK, 0.13]];
+  for (const [bx, by, c, a] of blobs) {
+    const x = (bx + 0.05 * Math.sin(t * 0.5 + bx * 9)) * W, y = (by + 0.04 * Math.cos(t * 0.4 + by * 7)) * H;
+    const r = Math.max(W, H) * 0.55;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, c + Math.round(a * strength * 255).toString(16).padStart(2, '0')); gr.addColorStop(1, c + '00');
+    g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  }
+  for (let i = 0; i < 6; i++) {
+    const period = 3.2, k = ((t + i * period / 6) % period) / period;
+    const cx = W * (0.15 + 0.7 * ((i * 0.37) % 1)), cy = H * (0.1 + 0.8 * ((i * 0.61) % 1));
+    g.strokeStyle = `rgba(255,102,170,${0.1 * (1 - k) * strength})`; g.lineWidth = 4;
+    g.beginPath(); g.arc(cx, cy, 30 + k * 220, 0, Math.PI * 2); g.stroke();
+  }
+}
+// Un círculo de osu! (relleno rosa, borde blanco, número)
+function hitCircle(x, y, r, { alpha = 1, num = '', col = PINK } = {}) {
+  g.save(); g.globalAlpha = alpha;
+  g.shadowColor = 'rgba(0,0,0,.45)'; g.shadowBlur = r * 0.5;
+  const gr = g.createRadialGradient(x, y - r * 0.3, r * 0.1, x, y, r);
+  gr.addColorStop(0, '#ff9bc8'); gr.addColorStop(1, col);
+  g.fillStyle = gr; g.beginPath(); g.arc(x, y, r * 0.9, 0, Math.PI * 2); g.fill();
+  g.shadowBlur = 0; g.strokeStyle = '#fff'; g.lineWidth = r * 0.14; g.beginPath(); g.arc(x, y, r * 0.9, 0, Math.PI * 2); g.stroke();
+  if (num) { g.fillStyle = '#fff'; g.font = FONT(900, r * 0.9); g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(num, x, y + r * 0.04); }
+  g.restore();
+}
+// Círculos que caen al ritmo y "explotan" en cada tiempo (gancho y final)
+function fallingCircles(t, { alpha = 0.5, until = Infinity, burstAt = null } = {}) {
+  const lanes = V ? 5 : 8;
+  for (let b = Math.floor(t / BEAT) - 1; b <= Math.floor(t / BEAT) + 2; b++) {
+    if (b < 0) continue;
+    const hitT = b * BEAT; // golpe en el tiempo b
+    if (hitT > until) continue;
+    const lane = Math.floor(hash(b) * lanes), x = W * (0.12 + 0.76 * (lane + 0.5) / lanes) + (hash(b + 9) - 0.5) * 60;
+    const y = H * (0.25 + 0.5 * hash(b + 3));
+    const r = (V ? 70 : 62) * (0.85 + 0.3 * hash(b + 5));
+    const k = (t - (hitT - BEAT * 1.5)) / (BEAT * 1.5); // aparece 1,5 tiempos antes
+    if (k < 0) continue;
+    if (t < hitT) {
+      const fall = easeOut(k);
+      hitCircle(x, y - (1 - fall) * 140, r, { alpha: alpha * clamp(k * 2), num: String((b % 4) + 1) });
+      g.save(); g.globalAlpha = alpha * clamp(k * 2) * 0.8; g.strokeStyle = '#fff'; g.lineWidth = 4;
+      g.beginPath(); g.arc(x, y - (1 - fall) * 140, r * (1 + 2.2 * (1 - k)), 0, Math.PI * 2); g.stroke(); g.restore();
+    } else {
+      const p = (t - hitT) / 0.35; if (p > 1) continue;
+      hitCircle(x, y, r * (1 + 0.45 * easeOut(p)), { alpha: alpha * (1 - p), num: String((b % 4) + 1) });
+    }
+  }
+  if (burstAt !== null && t >= burstAt) particles(t - burstAt);
+}
+// Partículas del último golpe
+function particles(dt) {
+  if (dt > 1.6) return;
+  for (let i = 0; i < 70; i++) {
+    const a = hash(i) * Math.PI * 2, sp = (V ? 900 : 1000) * (0.3 + hash(i + 50) * 0.9);
+    const k = easeOut(dt / 1.4), x = W / 2 + Math.cos(a) * sp * k, y = H / 2 - (V ? 330 : 250) + Math.sin(a) * sp * k + 220 * dt * dt;
+    const r = (4 + hash(i + 7) * 9) * (1 - dt / 1.6);
+    g.fillStyle = i % 3 ? `rgba(255,102,170,${1 - dt / 1.6})` : `rgba(201,75,255,${1 - dt / 1.6})`;
+    g.beginPath(); g.arc(x, y, Math.max(0, r), 0, Math.PI * 2); g.fill();
+  }
+}
+
+function words(line) {
+  const out = []; let pink = false;
+  for (const part of line.split(/(\*)/)) { if (part === '*') { pink = !pink; continue; } for (const w of part.split(' ')) if (w) out.push({ w, pink }); }
+  return out;
+}
+function caption(lines, tl, { y = CAP.y, size = CAP.size, lh = CAP.lh, delay = 0, out = Infinity } = {}) {
+  if (!V) { lines = [lines.join(' ')]; }
+  let i = 0;
+  const fade = 1 - clamp((tl - out) / 0.2);
+  lines.forEach((line, li) => {
+    const ws = words(line);
+    g.font = FONT(900, size);
+    const sp = size * 0.28;
+    let total = ws.reduce((s, w) => s + g.measureText(w.w).width, 0) + sp * (ws.length - 1);
+    const k = Math.min(1, CAP.max / total);
+    const fs = size * k; g.font = FONT(900, fs); total *= k;
+    let x = W / 2 - total / 2;
+    for (const w of ws) {
+      const ww = g.measureText(w.w).width;
+      const a = clamp((tl - delay - i * 0.06) / 0.3);
+      if (a > 0) {
+        const s = back(a);
+        g.save();
+        g.globalAlpha = clamp(a * 3) * fade;
+        g.translate(x + ww / 2, y + li * lh * k + (1 - easeOut(a)) * 30);
+        g.scale(s, s);
+        g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.shadowColor = w.pink ? 'rgba(255,102,170,.5)' : 'rgba(0,0,0,.6)'; g.shadowBlur = w.pink ? 28 : 18;
+        g.fillStyle = w.pink ? PINK : '#fff';
+        g.fillText(w.w, 0, 0);
+        g.restore();
+      }
+      x += ww + sp * k; i++;
+    }
+  });
+}
+function smallText(text, x, y, { size = 34, color = MUTED, weight = 800, align = 'center', alpha = 1 } = {}) {
+  g.save(); g.globalAlpha = alpha; g.font = FONT(weight, size); g.fillStyle = color; g.textAlign = align; g.textBaseline = 'middle'; g.fillText(text, x, y); g.restore();
+}
+function pill(text, cx, cy, { size = 36, bg = PINK, color = '#fff', alpha = 1, scale = 1, padX = 30, padY = 18, border = null } = {}) {
+  if (alpha <= 0) return 0;
+  g.save(); g.globalAlpha = alpha; g.translate(cx, cy); g.scale(scale, scale);
+  g.font = FONT(900, size); const w = g.measureText(text).width + padX * 2, h = size + padY * 2;
+  g.shadowColor = 'rgba(0,0,0,.45)'; g.shadowBlur = 24;
+  g.fillStyle = bg; rr(-w / 2, -h / 2, w, h, h / 2); g.fill();
+  g.shadowBlur = 0;
+  if (border) { g.strokeStyle = border; g.lineWidth = 3; rr(-w / 2, -h / 2, w, h, h / 2); g.stroke(); }
+  g.fillStyle = color; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 0, 2);
+  g.restore();
+  return w;
+}
+// pastilla que entra con rebote en `at` y se va en `out`
+const popPill = (text, cx, cy, tl, at, out = Infinity, o = {}) => { const a = clamp((tl - at) / 0.3); pill(text, cx, cy, { ...o, scale: back(a), alpha: clamp(a * 2) * (1 - clamp((tl - out) / 0.25)) }); };
+
+let logo = null;
+async function card(clip, tc, src, { alpha = 1, scale = 1, dest = CARD, glow = 1, dim = 0 } = {}) {
+  const im = await img(clipFrame(clip, tc));
+  g.save();
+  g.globalAlpha = alpha;
+  const cx = dest.x + dest.w / 2, cy = dest.y + dest.h / 2;
+  g.translate(cx, cy); g.scale(scale, scale); g.translate(-cx, -cy);
+  g.shadowColor = `rgba(255,102,170,${0.32 * glow})`; g.shadowBlur = 60;
+  g.fillStyle = BG; rr(dest.x, dest.y, dest.w, dest.h, 36); g.fill();
+  g.shadowBlur = 0;
+  rr(dest.x, dest.y, dest.w, dest.h, 36); g.clip();
+  if (im) g.drawImage(im, src.x, src.y, src.w, src.h, dest.x, dest.y, dest.w, dest.h);
+  if (dim > 0) { g.fillStyle = `rgba(19,17,24,${dim})`; g.fillRect(dest.x, dest.y, dest.w, dest.h); }
+  g.restore();
+  g.save(); g.globalAlpha = alpha * 0.5; g.strokeStyle = 'rgba(255,255,255,.18)'; g.lineWidth = 2;
+  g.translate(cx, cy); g.scale(scale, scale); g.translate(-cx, -cy);
+  rr(dest.x, dest.y, dest.w, dest.h, 36); g.stroke(); g.restore();
+}
+const toScreen = (m, src, x, y, dest = CARD) => ({ x: dest.x + (x * m.dsf - src.x) / src.w * dest.w, y: dest.y + (y * m.dsf - src.y) / src.h * dest.h, s: dest.w / src.w });
+const rectOnScreen = (m, src, r, dest = CARD) => { const a = toScreen(m, src, r.x, r.y, dest), b = toScreen(m, src, r.x + r.w, r.y + r.h, dest); return { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y }; };
+
+// Cursor de osu! con estela: va de un clic al siguiente y marca el toque con un anillo
+window.TAPS = [];
+function cursor(clip, tc, src, sceneT0, clipStart, speed, dest = CARD) {
+  const m = metas[clip];
+  const end = SCENES.find((x) => x.t0 === sceneT0).t1;
+  const pts = m.clicks.map((c) => ({ press: c.t + 0.3, ...toScreen(m, src, c.x, c.y, dest) }));
+  for (const p of pts) { const st = sceneT0 + (p.press - clipStart) / speed; if (!TAPS.includes(st) && st >= sceneT0 && st < end) TAPS.push(st); }
+  if (!pts.length) return;
+  // posición del cursor en un momento de la grabación
+  const home = { x: dest.x + dest.w * 0.82, y: dest.y + dest.h * 0.9 };
+  const posAt = (t) => {
+    let prev = { press: -9, ...home };
+    for (const p of pts) {
+      if (t < p.press) {
+        const k = easeInOut((t - (p.press - 0.45)) / 0.4);
+        return { x: lerp(prev.x, p.x, k), y: lerp(prev.y, p.y, k) };
+      }
+      prev = p;
+    }
+    return { x: prev.x, y: prev.y };
+  };
+  const first = pts[0].press - 0.8, last = pts.at(-1).press + 1.0;
+  const vis = clamp((tc - first) / 0.25) * (1 - clamp((tc - last) / 0.3));
+  if (vis <= 0) return;
+  g.save(); g.lineCap = 'round';
+  for (let i = 10; i >= 1; i--) { // estela
+    const a = posAt(tc - i * 0.012), b = posAt(tc - (i - 1) * 0.012);
+    g.strokeStyle = `rgba(255,102,170,${0.35 * vis * (1 - i / 11)})`; g.lineWidth = 22 * (1 - i / 12);
+    g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+  }
+  for (const p of pts) { // anillo del toque
+    const kp = (tc - p.press) / 0.45;
+    if (kp > 0 && kp < 1) { g.strokeStyle = `rgba(255,255,255,${0.9 * (1 - kp)})`; g.lineWidth = 6; g.beginPath(); g.arc(p.x, p.y, 26 + kp * 70, 0, Math.PI * 2); g.stroke(); }
+  }
+  const c = posAt(tc);
+  const held = pts.some((p) => tc >= p.press - 0.04 && tc < p.press + 0.12);
+  const r = held ? 19 : 22;
+  g.globalAlpha = vis; g.shadowColor = 'rgba(255,102,170,.9)'; g.shadowBlur = 20;
+  g.fillStyle = held ? '#ffd6ea' : PINK; g.strokeStyle = '#fff'; g.lineWidth = 5;
+  g.beginPath(); g.arc(c.x, c.y, r, 0, Math.PI * 2); g.fill(); g.stroke();
+  g.restore();
+}
+
+function enter(tl) { return { alpha: clamp(tl / 0.18), scale: lerp(0.93, 1, easeOut(tl / 0.35)) }; }
+function flash(tl, strength = 0.5) { const a = (1 - clamp(tl / 0.22)) * strength; if (a > 0) { g.fillStyle = `rgba(255,220,240,${a})`; g.fillRect(0, 0, W, H); } }
+function drawLogo(cx, cy, size, { alpha = 1, rot = 0 } = {}) {
+  if (!logo) return;
+  g.save(); g.globalAlpha = alpha; g.translate(cx, cy); g.rotate(rot);
+  g.shadowColor = 'rgba(255,102,170,.6)'; g.shadowBlur = size * 0.35;
+  g.drawImage(logo, -size / 2, -size / 2, size, size); g.restore();
+}
+function wordmark(cx, cy, size, alpha = 1) {
+  g.save(); g.globalAlpha = alpha; g.font = FONT(900, size); g.textBaseline = 'middle';
+  const a = g.measureText('osu!').width, b = g.measureText('sensei').width, x = cx - (a + b) / 2;
+  g.shadowColor = 'rgba(0,0,0,.5)'; g.shadowBlur = 20;
+  g.fillStyle = '#fff'; g.fillText('osu!', x, cy); g.fillStyle = PINK; g.fillText('sensei', x + a, cy); g.restore();
+}
+// Tarjeta oscura con borde (para datos)
+function panel(cx, cy, w, h, s = 1, alpha = 1, border = PINK) {
+  g.save(); g.translate(cx, cy); g.scale(s, s); g.globalAlpha = alpha;
+  g.shadowColor = 'rgba(0,0,0,.6)'; g.shadowBlur = 50; g.fillStyle = PANEL; rr(-w / 2, -h / 2, w, h, 32); g.fill();
+  g.shadowBlur = 0; g.strokeStyle = border; g.lineWidth = 4; rr(-w / 2, -h / 2, w, h, 32); g.stroke();
+}
+// Número que sube rodando
+const count = (to, k, dec = 0) => (to * easeOut(k)).toFixed(dec);
+
+// ---------- escenas ----------
+const SC = Object.fromEntries(SCENES.map((s) => [s.id, s]));
+// tiempo de la toma para un momento de la escena: arranca en cs y, si la toma es más larga que la escena, la acelera un poco
+function clipTime(clip, tl, sceneLen, cs = 0.2) {
+  const m = metas[clip], len = m.frames / m.fps;
+  const sp = Math.max(1, (len - cs - 0.1) / sceneLen);
+  return { tc: cs + tl * sp, sp, cs, len };
+}
+// un recuadro rosa que se prende alrededor de algo de la página
+function glowBox(r, k, pad = 8, col = PINK) {
+  if (k <= 0 || !r) return;
+  g.save(); g.globalAlpha = clamp(k); g.strokeStyle = col; g.lineWidth = 6; g.shadowColor = col; g.shadowBlur = 30;
+  rr(r.x - pad, r.y - pad, r.w + pad * 2, r.h + pad * 2, 20); g.stroke(); g.restore();
+}
+const draw = {
+  // 1) Gancho: una línea de progreso que sube y la pregunta, palabra por palabra
+  async hook(tl, d) {
+    background(tl, 0.8);
+    fallingCircles(tl, { alpha: 0.3 });
+    // gráfico de fondo que se dibuja solo (subiendo, con altibajos)
+    const x0 = W * 0.08, x1 = W * 0.92, yb = H * (V ? 0.78 : 0.82), yt = H * (V ? 0.3 : 0.22);
+    const lines = [[PINK, [0.15, 0.22, 0.18, 0.35, 0.32, 0.48, 0.45, 0.62, 0.7, 0.85]], [BLUE, [0.05, 0.12, 0.2, 0.16, 0.3, 0.27, 0.42, 0.5, 0.58, 0.72]]];
+    const k = easeOut((tl - 0.1) / 2.6);
+    g.save(); g.globalAlpha = 0.55; g.lineWidth = V ? 10 : 8; g.lineCap = 'round'; g.lineJoin = 'round';
+    g.strokeStyle = 'rgba(255,255,255,.07)'; g.lineWidth = 2;
+    for (let i = 0; i <= 3; i++) { const y = lerp(yb, yt, i / 3); g.beginPath(); g.moveTo(x0, y); g.lineTo(x1, y); g.stroke(); }
+    g.lineWidth = V ? 10 : 8;
+    for (const [col, ys] of lines) {
+      g.strokeStyle = col; g.shadowColor = col; g.shadowBlur = 24; g.beginPath();
+      const n = ys.length - 1, upto = k * n;
+      for (let i = 0; i <= Math.floor(upto); i++) { const x = lerp(x0, x1, i / n), y = lerp(yb, yt, ys[i]); i ? g.lineTo(x, y) : g.moveTo(x, y); }
+      const i = Math.floor(upto); if (i < n) { const f = upto - i; g.lineTo(lerp(x0, x1, (i + f) / n), lerp(yb, yt, lerp(ys[i], ys[i + 1], f))); }
+      g.stroke();
+    }
+    g.restore();
+    g.fillStyle = 'rgba(19,17,24,.35)'; g.fillRect(0, 0, W, H);
+    // la pregunta
+    const rows = [[0, 1], [2], [3]];
+    const sizes = V ? [100, 110, 190] : [88, 96, 170];
+    const ys = V ? [H / 2 - 300, H / 2 - 160, H / 2 + 20] : [H / 2 - 230, H / 2 - 110, H / 2 + 60];
+    rows.forEach((row, ri) => {
+      g.font = FONT(900, sizes[ri]);
+      const parts = row.map((i) => HOOK_WORDS[i]), sp = sizes[ri] * 0.3;
+      const total = parts.reduce((s, p) => s + g.measureText(p.text).width, 0) + sp * (parts.length - 1);
+      let x = W / 2 - total / 2;
+      for (const p of parts) {
+        const ww = g.measureText(p.text).width, a = clamp((tl - p.t) / 0.25);
+        if (a > 0) {
+          g.save(); const s = back(a);
+          g.translate(x + ww / 2, ys[ri] + (1 - easeOut(a)) * 40); g.scale(s, s);
+          g.textAlign = 'center'; g.textBaseline = 'middle'; g.globalAlpha = clamp(a * 3);
+          if (p.big) { g.shadowColor = 'rgba(255,102,170,.8)'; g.shadowBlur = 50; g.fillStyle = PINK; } else { g.shadowColor = 'rgba(0,0,0,.7)'; g.shadowBlur = 20; g.fillStyle = '#fff'; }
+          g.fillText(p.text, 0, 0); g.restore();
+        }
+        x += ww + sp;
+      }
+    });
+    // flecha que sube con BETTER?
+    const ak = clamp((tl - 1.9) / 0.4);
+    if (ak > 0) pill('📈', W / 2 + (V ? 360 : 470), ys[2] - (V ? 120 : 100), { size: V ? 60 : 54, bg: PANEL, border: PINK, scale: back(ak), alpha: clamp(ak * 2), padX: 22, padY: 18 });
+  },
+
+  // 2) Título: el nombre se arma letra por letra, cada una como una nota tocada
+  async title(tl, d) {
+    background(tl + 10, 1.25);
+    flash(tl, 0.75);
+    const cy = H / 2 - (V ? 150 : 110);
+    const la = clamp(tl / 0.3);
+    drawLogo(W / 2, cy - (V ? 190 : 150), (V ? 230 : 190) * back(la), { alpha: clamp(la * 2) });
+    // letras
+    const size = V ? 170 : 160;
+    g.font = FONT(900, size);
+    const ws = TITLE_POPS.map((p) => g.measureText(p.ch).width), total = ws.reduce((a, b) => a + b, 0);
+    let x = W / 2 - total / 2;
+    const yy = cy + (V ? 60 : 50);
+    TITLE_POPS.forEach((p, k) => {
+      const lt = tl - (p.t - SC.title.t0);
+      const cx = x + ws[k] / 2; x += ws[k];
+      // círculo de aproximación que se cierra sobre la letra
+      const ap = 1 + lt / 0.32;
+      if (ap > 0 && ap < 1) { g.save(); g.strokeStyle = `rgba(255,255,255,${0.7 * ap})`; g.lineWidth = 5; g.beginPath(); g.arc(cx, yy, size * 0.42 * (1 + 1.6 * (1 - ap)), 0, Math.PI * 2); g.stroke(); g.restore(); }
+      if (lt < 0) return;
+      const s = back(clamp(lt / 0.22));
+      g.save(); g.translate(cx, yy); g.scale(s, s);
+      g.font = FONT(900, size); g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.shadowColor = k >= 4 ? 'rgba(255,102,170,.55)' : 'rgba(0,0,0,.5)'; g.shadowBlur = 26;
+      g.fillStyle = k >= 4 ? PINK : '#fff'; g.fillText(p.ch, 0, 0); g.restore();
+      // explosión del golpe + "300"
+      const ex = lt / 0.4;
+      if (ex < 1) { g.save(); g.strokeStyle = `rgba(255,102,170,${1 - ex})`; g.lineWidth = 4; g.beginPath(); g.arc(cx, yy, size * 0.4 + ex * size * 0.35, 0, Math.PI * 2); g.stroke(); g.restore(); }
+      const st = lt / 0.6;
+      if (st < 1) smallText('300', cx, yy - size * 0.62 - st * 30, { size: V ? 30 : 28, color: BLUE, weight: 900, alpha: (1 - st) * 0.9 });
+    });
+    const c = clamp((tl - (BAR + BEAT * 0.5)) / 0.3);
+    pill('0.6  →  0.7  ·  what’s new', W / 2, yy + (V ? 190 : 170), { size: V ? 50 : 46, bg: PANEL, border: PINK, scale: back(c), alpha: clamp(c * 2), padX: 44, padY: 22 });
+  },
+
+
+  // 3) Tu progreso: el gráfico de cada semana se dibuja
+  async progress(tl, d) {
+    background(tl + 20);
+    const m = metas.progress, { tc } = clipTime('progress', tl, d);
+    // en vertical, una tarjeta más ancha que alta para que el gráfico se vea grande
+    const dest = V ? { x: 40, y: 540, w: 1000, h: 800 } : CARD;
+    const box = m.rects['#u-progress .progcard'], ch = m.rects['#u-progress .progchart'];
+    // en vertical: el gráfico con su título; en 16:9: la tarjeta entera
+    const r = V && ch && box ? { x: ch.x - 8, y: box.y - 4, w: ch.w + 16, h: ch.y + ch.h - box.y + 50 } : box && { x: box.x - 10, y: box.y - 10, w: box.w + 20, h: box.h + 20 };
+    const src = r ? zoomTo(m, px(m, r), dest, V ? 2.4 : 1.6) : whole(m, dest);
+    await card('progress', tc, src, { ...enter(tl), dest });
+    caption(['See if you’re', '*actually* improving'], tl, { delay: 0.05 });
+    smallText('every week, from your own replays', W / 2, CAP.y + (V ? 215 : 62), { size: V ? 36 : 30, alpha: clamp((tl - 0.6) / 0.3) * (V ? 1 : 0) });
+    popPill('Aim  ·  Streams  ·  Accuracy  ·  Sliders', W / 2, V ? dest.y + dest.h + 110 : CARD.y + CARD.h - 60, tl, 2.4, Infinity, { size: V ? 34 : 30, bg: PANEL, border: PINK });
+    flash(tl, 0.35);
+  },
+
+  // 4) Comparar dos replays: Antes → Ahora
+  async compare(tl, d) {
+    background(tl + 30);
+    const m = metas.compare, { tc, sp, cs, len } = clipTime('compare', tl, d, 0.2);
+    const tPanel = len - 3.7; // desde acá se ve la tabla
+    const full = whole(m);
+    const tab = m.rectsEnd['.cmp'];
+    const zk = tab ? easeInOut((tc - tPanel - 0.3) / 0.6) : 0;
+    const src = tab ? lerpRect(full, zoomTo(m, px(m, { x: tab.x - 10, y: tab.y - 10, w: tab.w + 20, h: Math.min(tab.h + 20, m.h - 20) }), CARD, 1.5), zk) : full;
+    await card('compare', tc, src, enter(tl));
+    cursor('compare', tc, src, SC.compare.t0, cs, sp);
+    // resaltar UR y misses, y la frase de la página
+    const ur = m.rectsEnd['#rec-ur'], ms = m.rectsEnd['#rec-miss'];
+    if (tc > tPanel + 1.4) {
+      const k = (tc - tPanel - 1.4) / 0.3;
+      glowBox(ur && rectOnScreen(m, src, ur), k, 6, GREEN);
+      glowBox(ms && rectOnScreen(m, src, ms), k - 0.6, 6, GREEN);
+    }
+    const say = (m.cmp?.say ?? [])[0]?.replace(/^📈\s*/, '');
+    if (say) popPill('📈 ' + say, W / 2, V ? CARD.y + CARD.h - 80 : CARD.y + CARD.h - 60, tc - tPanel, 2.0, Infinity, { size: V ? 36 : 34, bg: '#2a3d22', border: GREEN, color: '#d8ffc4' });
+    caption(['Before → *after*'], tl, { delay: 0.05 });
+    smallText('compare two of your replays', W / 2, CAP.y + (V ? 105 : 62), { size: V ? 38 : 30, alpha: clamp((tl - 0.5) / 0.3) });
+    flash(tl, 0.35);
+  },
+
+  // 5) Plan de práctica: la semana se arma sola
+  async plan(tl, d) {
+    background(tl + 40);
+    const m = metas.plan, { tc, sp, cs } = clipTime('plan', tl, d, 0.3);
+    const src = whole(m);
+    await card('plan', tc, src, enter(tl));
+    cursor('plan', tc, src, SC.plan.t0, cs, sp);
+    caption(['A practice *plan*', 'for your week'], tl, { delay: 0.05 });
+    popPill('5 sessions  ·  warm-up, focus, challenge', W / 2, CARD.y + CARD.h - (V ? 70 : 60), tl, 2.2, Infinity, { size: V ? 34 : 30 });
+    flash(tl, 0.35);
+  },
+
+  // 5b) Intentos de cada mapa del plan (0.7.1): cuánto mejoraste en cada uno
+  async attempts(tl, d) {
+    background(tl + 45);
+    const m = metas.attempts, { tc, sp, cs, len } = clipTime('attempts', tl, d, 0.25);
+    const full = whole(m), item = m.rectsEnd['#rec-tryitem'], tr = m.rectsEnd['#rec-try'];
+    // al final, la cámara se acerca al mapa con sus intentos
+    const zk = item ? easeInOut((tc - (len - 2.2)) / 0.6) : 0;
+    const src = item ? lerpRect(full, zoomTo(m, px(m, { x: item.x - 10, y: item.y - 10, w: item.w + 20, h: item.h + 20 }), CARD, 1.7), zk) : full;
+    await card('attempts', tc, src, enter(tl));
+    if (tr) glowBox(rectOnScreen(m, src, tr), (tc - (len - 1.5)) / 0.3, 6, GREEN);
+    caption(['Track every', '*attempt*'], tl, { delay: 0.05 });
+    popPill('90.5%  →  93.6%  ·  real replays', W / 2, CARD.y + CARD.h - (V ? 70 : 60), tl, 2.0, Infinity, { size: V ? 36 : 32, bg: '#2a3d22', border: GREEN, color: '#d8ffc4' });
+    flash(tl, 0.35);
+  },
+
+  // 6) Nuevos para vos esta semana
+  async newweek(tl, d) {
+    background(tl + 50);
+    const m = metas.newweek, { tc, sp, cs } = clipTime('newweek', tl, d, 0.3);
+    const nw = m.rectsEnd['.newweek'];
+    const src = nw ? zoomTo(m, px(m, { x: nw.x - 12, y: nw.y - 12, w: nw.w + 24, h: nw.h + 24 }), CARD, 1.6) : whole(m);
+    await card('newweek', tc, src, enter(tl));
+    cursor('newweek', tc, src, SC.newweek.t0, cs, sp);
+    caption(['New maps *for you*', 'every week'], tl, { delay: 0.05 });
+    smallText('just ranked, at your level', W / 2, CAP.y + (V ? 215 : 62), { size: V ? 36 : 30, alpha: clamp((tl - 0.6) / 0.3) * (V ? 1 : 0) });
+    flash(tl, 0.35);
+  },
+
+  // 7) Empezando: el camino por escalones
+  async start(tl, d) {
+    background(tl + 60);
+    const m = metas.start, { tc, sp, cs } = clipTime('start', tl, d, 0.3);
+    const src = whole(m);
+    await card('start', tc, src, enter(tl));
+    cursor('start', tc, src, SC.start.t0, cs, sp);
+    caption(['Just starting?', 'Go *step by step*'], tl, { delay: 0.05 });
+    popPill('≈2★  →  3.5★', W / 2, CARD.y + CARD.h - (V ? 70 : 60), tl, 1.0, 2.05, { size: V ? 40 : 34 });
+    // los escalones más fáciles todavía se están llenando de mapas
+    popPill('🛠 easier steps: maps coming soon!', W / 2, CARD.y + CARD.h - (V ? 70 : 60), tl, 2.1, Infinity, { size: V ? 36 : 32, bg: PANEL, border: PINK });
+    flash(tl, 0.35);
+  },
+
+  // 8) Rápidas: teclas en vivo, ruso, Linux
+  async quick(tl, d) {
+    background(tl + 70);
+    const cuts = QUICK.map((b) => b * BEAT);
+    const i = cuts.filter((c) => tl >= c).length - 1, lt = tl - cuts[i];
+    const items = [
+      { clip: 'keys', cap: ['Live *key* overlay'], pill: 'see how long you hold each key' },
+      { clip: 'ru', cap: ['Now in *Russian*'], pill: 'thanks, qwizzy!' },
+      { clip: 'linux', cap: ['Windows *& Linux* app'], pill: '' },
+    ];
+    const it = items[i], m = metas[it.clip];
+    let src = whole(m);
+    if (it.clip === 'keys') { const r = m.rects['.keys']; if (r) src = V ? zoomTo(m, px(m, { x: r.x - 10, y: r.y - 10, w: r.w + 20, h: Math.min(r.h, 420) + 20 }), CARD, 1.5)
+      : zoomTo(m, px(m, { x: r.x - 280, y: r.y - 140, w: r.w + 300, h: 340 }), CARD, 2); } // en 16:9: las teclas y un pedazo del visor
+    if (it.clip === 'ru') { const r = m.rects['#langSel']; src = fit(m, { x: 0, y: 0, w: m.w * m.dsf, h: m.h * m.dsf * (V ? 0.75 : 0.85) }, CARD.w / CARD.h); }
+    await card(it.clip, 0.15 + lt, src, { alpha: 1, scale: lerp(0.95, 1, easeOut(lt / 0.25)) });
+    if (it.clip === 'ru') cursor('ru', 0.15 + lt, src, SC.quick.t0, 0.15 - cuts[1], 1);
+    if (it.pill) popPill(it.pill, W / 2, CARD.y + CARD.h - (V ? 70 : 60), lt, 0.15, Infinity, { size: V ? 34 : 30 });
+    caption(it.cap, lt, { delay: 0 });
+    flash(lt, 0.3);
+  },
+
+  // 9) Cierre: logo, gratis, link; los círculos explotan en partículas con el último golpe
+  async outro(tl, d) {
+    background(tl + 80, 1.2);
+    const fh = FINAL_HIT - SC.outro.t0;
+    fallingCircles(SC.outro.t0 + tl, { alpha: 0.28, until: FINAL_HIT });
+    if (tl >= fh) { g.save(); particles(tl - fh); g.restore(); }
+    flash(tl, 0.55);
+    flash(tl - fh, 0.35);
+    const cy = V ? H / 2 - 330 : H / 2 - 250;
+    const a = clamp(tl / 0.35);
+    const bump = tl >= fh ? 1 + 0.06 * (1 - easeOut((tl - fh) / 0.4)) : 1;
+    drawLogo(W / 2, cy, (V ? 260 : 210) * back(a) * bump, { alpha: clamp(a * 2) });
+    const b = clamp((tl - 0.15) / 0.35);
+    wordmark(W / 2, cy + (V ? 230 : 180) + (1 - easeOut(b)) * 30, V ? 130 : 110, b);
+    const c = clamp((tl - 0.45) / 0.35);
+    pill(SITE, W / 2, cy + (V ? 400 : 320), { size: V ? 46 : 44, bg: PINK, scale: back(c), alpha: clamp(c * 2), padX: 40, padY: 24 });
+    const e = clamp((tl - 0.75) / 0.35);
+    smallText('Free  ·  Web + Windows & Linux app', W / 2, cy + (V ? 525 : 430) + (1 - easeOut(e)) * 20, { size: V ? 50 : 44, color: TEXT, weight: 900, alpha: e });
+    const f = clamp((tl - 1.05) / 0.35);
+    if (f > 0) {
+      g.save(); g.globalAlpha = f; g.font = FONT(800, V ? 44 : 40); g.textAlign = 'left'; g.textBaseline = 'middle';
+      const t1 = 'made by ', t2 = 'GoldPicuso'; const w1 = g.measureText(t1).width; g.font = FONT(900, V ? 44 : 40); const w2 = g.measureText(t2).width; const x = W / 2 - (w1 + w2) / 2;
+      g.font = FONT(800, V ? 44 : 40); g.fillStyle = MUTED; g.fillText(t1, x, cy + (V ? 620 : 510)); g.font = FONT(900, V ? 44 : 40); g.fillStyle = PINK; g.fillText(t2, x + w1, cy + (V ? 620 : 510));
+      g.restore();
+    }
+    smallText('Discord: discord.gg/hcRPJT7tSR', W / 2, cy + (V ? 700 : 570), { size: V ? 34 : 30, color: MUTED, weight: 800, alpha: clamp((tl - 1.3) / 0.35) });
+    smallText('fan-made project · not affiliated with osu! or ppy', W / 2, H - (V ? 210 : 50), { size: V ? 28 : 24, color: '#6d6680', weight: 700, alpha: clamp((tl - 1.4) / 0.4) });
+    const end = clamp((tl - (d - 0.5)) / 0.5);
+    if (end > 0) { g.fillStyle = `rgba(19,17,24,${end * 0.6})`; g.fillRect(0, 0, W, H); }
+  },
+};
+
+window.DURATION = DURATION;
+window.renderAt = async (t) => {
+  const s = SCENES.find((x) => t >= x.t0 && t < x.t1) || SCENES.at(-1);
+  const tl = t - s.t0, d = s.t1 - s.t0 + (s === SCENES.at(-1) ? DURATION - s.t1 : 0);
+  g.save(); await draw[s.id](tl, d); g.restore();
+};
+
+await document.fonts.load(FONT(900, 50)); await document.fonts.load(FONT(800, 50)); await document.fonts.ready;
+logo = await new Promise((res) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = '../web/logo.svg'; });
+window.READY = true;
+if (new URLSearchParams(location.search).get('play')) {
+  const t0 = performance.now(); const tick = async () => { await window.renderAt(((performance.now() - t0) / 1000) % DURATION); requestAnimationFrame(tick); }; tick();
+} else await window.renderAt(Number(new URLSearchParams(location.search).get('t') || 0));
+</script>
+</body>
+</html>

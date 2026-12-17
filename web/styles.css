@@ -514,3 +514,14 @@ html.intro-on { overflow: hidden; }
 .volfloat .volbtn { border: 0; }
 .volfloat .volpop { position: static; background: none; border: 0; box-shadow: none; padding: 0 6px 0 2px; }
 .volfloat .volpop input { width: 110px; }
+
+/* Tu progreso (Perfil) y "vs. tu promedio" (Analizar) */
+.progcard .progchart { width: 100%; height: auto; display: block; margin-top: 6px; }
+.progchart text { fill: var(--dim); font: 700 11px Nunito, sans-serif; }
+.progcard .trends { list-style: none; padding: 0; margin: 14px 0 0; display: grid; gap: 6px; font-weight: 700; }
+.progcard .trends .up { color: var(--ok); }
+.progcard .trends .down { color: var(--miss); }
+.linkbtn { background: none; border: 0; padding: 0; color: var(--muted); font: inherit; text-decoration: underline; cursor: pointer; }
+.linkbtn:hover { color: var(--text); }
+.vsavg { margin: 12px 4px 0; font-weight: 700; color: var(--muted); font-size: 15px; }
+.vsavg span { color: var(--text); }

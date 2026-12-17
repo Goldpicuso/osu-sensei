@@ -160,6 +160,7 @@
     $$('.view').forEach((v) => (v.hidden = v.id !== `view-${tab}`));
     $$('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
     if (tab === 'mapas') initSimilar();
+    if (tab === 'perfil') renderProgress();
     if (tab === 'descargas') renderPack();
     if (tab === 'pack') renderShared();
     if (tab !== 'analizar') state.viewer?.pause();
@@ -282,12 +283,159 @@
       const db = await loadDb();
       // Jugado con DT: el nivel ya sale con DT (estrellas y BPM con el mod), así que se recomiendan mapas para jugar con DT.
       const sections = recs(db, L.collectWeaknesses([analysis]), L.playerLevel(analysis), [analysis.md5], true, null, analysis.map.rate > 1);
-      renderAnalysis({ analysis, viewer, sections });
+      const vs = vsAverage(rep, analysis); // antes de guardarlo, así no se compara consigo mismo
+      histAdd([[rep, analysis]]);
+      renderAnalysis({ analysis, viewer, sections, vs });
     } catch (e) {
       out.innerHTML = `<div class="error">${t('No pude analizar este replay: {x}', { x: esc(e.message) })}</div><p style="text-align:center"><button class="btn" id="aBack">${t('← Abrir otro')}</button></p>`;
       $('#aBack').onclick = () => { out.innerHTML = ''; $('#a-start').hidden = false; };
       console.error(e);
     }
+  }
+
+  // ---------- tu progreso (se guarda solo en este dispositivo: nada va a ningún servidor) ----------
+  // Un resumen chico por replay analizado (Analizar y Completo). Con eso se arma la evolución semana a semana
+  // en Perfil y la línea "vs. tu promedio" en Analizar. La fecha es la de la partida, no la del análisis:
+  // así, analizando tu carpeta de replays en Completo ya ves las semanas de antes.
+  const HIST_KEY = 'osu-coach-history', HIST_MAX = 1000;
+  // Puntaje de 0 a 100 por habilidad (más alto = mejor), con lo que el análisis ya mide.
+  const PROG_SKILLS = [
+    { id: 'aim', label: 'Aim', color: '#ff66aa', up: 'Tu aim mejoró {n}% en el último mes', down: 'Tu aim bajó {n}% en el último mes', flat: 'Tu aim se estancó (igual que los meses anteriores)' },
+    { id: 'streams', label: 'Streams', color: '#66ccff', up: 'Tus streams mejoraron {n}% en el último mes', down: 'Tus streams bajaron {n}% en el último mes', flat: 'Tus streams se estancaron (igual que los meses anteriores)' },
+    { id: 'acc', label: 'Precisión', color: '#88dd55', up: 'Tu precisión mejoró {n}% en el último mes', down: 'Tu precisión bajó {n}% en el último mes', flat: 'Tu precisión se estancó (igual que los meses anteriores)' },
+    { id: 'sliders', label: 'Sliders', color: '#b388ff', up: 'Tus sliders mejoraron {n}% en el último mes', down: 'Tus sliders bajaron {n}% en el último mes', flat: 'Tus sliders se estancaron (igual que los meses anteriores)' },
+  ];
+  const avg = (a) => a.reduce((s, x) => s + x, 0) / a.length;
+  const r1 = (x) => (x == null ? null : Math.round(x * 10) / 10);
+  function skillScores(A) {
+    // % de notas sin error (ni miss ni 100/50) en esos patrones; con pocas notas no dice nada
+    const clean = (gs) => { const n = gs.reduce((s, g) => s + (g?.n ?? 0), 0); return n >= 8 ? 100 * (1 - gs.reduce((s, g) => s + (g?.miss ?? 0) + (g?.meh ?? 0), 0) / n) : null; };
+    const k = A.byKind, sliders = A.objects.filter((o) => o.slider).length;
+    return {
+      aim: r1(clean([k.salto, k['salto grande']])),
+      streams: r1(clean([k.burst, k['stream largo']])),
+      acc: r1(A.score.accuracy * 100),
+      sliders: sliders >= 10 ? r1(100 * (1 - A.simulated.sliderBreaks / sliders)) : null,
+    };
+  }
+  let hist = null;
+  const histLoad = () => (hist ??= (() => { try { const h = JSON.parse(localStorage.getItem(HIST_KEY) || '[]'); return Array.isArray(h) ? h : []; } catch { return []; } })());
+  // La misma partida puede llegar dos veces (Data\r y exportada en Replays, o abierta otra vez): se guarda una sola.
+  const histKey = (rep) => `${rep.md5}|${rep.player}|${rep.score.info.totalScore}|${+new Date(rep.score.info.date)}`;
+  function histAdd(pairs) {
+    const h = histLoad(), have = new Set(h.map((e) => e.k));
+    let added = 0;
+    for (const [rep, A] of pairs) {
+      const k = histKey(rep);
+      if (have.has(k)) continue;
+      have.add(k); added++;
+      h.push({ k, d: +new Date(rep.score.info.date) || Date.now(), md5: A.md5, id: A.map.beatmapId ?? null, st: r1(A.map.stars), mods: A.map.mods, acc: r1(A.score.accuracy * 100), mi: A.score.misses, p: rep.player, s: skillScores(A) });
+    }
+    if (!added) return;
+    h.sort((a, b) => a.d - b.d);
+    if (h.length > HIST_MAX) h.splice(0, h.length - HIST_MAX); // se van los más viejos
+    try { localStorage.setItem(HIST_KEY, JSON.stringify(h)); } catch { /* sin lugar: no pasa nada, el análisis sigue */ }
+  }
+  const pctCh = (now, before) => (before ? ((now - before) / before) * 100 : 0);
+  // Este replay contra tus otros replays (del mismo jugador), mejor si son de estrellas parecidas (±1★).
+  function vsAverage(rep, A) {
+    const k = histKey(rep), cur = skillScores(A);
+    const mine = histLoad().filter((e) => e.p === rep.player && e.k !== k);
+    const near = mine.filter((e) => Math.abs(e.st - A.map.stars) <= 1);
+    const pool = near.length >= 3 ? near : mine;
+    const parts = [];
+    for (const sk of PROG_SKILLS) {
+      const v = pool.map((e) => e.s?.[sk.id]).filter((x) => x != null);
+      if (cur[sk.id] == null || v.length < 3) continue;
+      parts.push({ sk, d: Math.round(pctCh(cur[sk.id], avg(v))) });
+    }
+    return parts.length ? { parts, n: pool.length, near: pool === near } : null;
+  }
+  const signed = (d) => (d > 0 ? `+${d}%` : d < 0 ? `−${-d}%` : '±0%');
+  function vsHtml(vs) {
+    if (!vs) return '';
+    const col = (d) => (d >= 1 ? 'var(--ok)' : d <= -1 ? 'var(--miss)' : 'var(--muted)');
+    return `<div class="vsavg" title="${esc(vs.near ? t('comparado con {n} replays tuyos de estrellas parecidas', { n: vs.n }) : t('comparado con {n} replays tuyos', { n: vs.n }))}">${t('vs. tu promedio:')} ${vs.parts.map((p) => `<span>${esc(t(p.sk.label).toLowerCase())} <b style="color:${col(p.d)}">${signed(p.d)}</b></span>`).join(', ')}</div>`;
+  }
+  // Lunes de la semana de esa fecha
+  const weekOf = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return +x; };
+  function weekly(entries) {
+    const by = new Map();
+    for (const e of entries) { const w = weekOf(e.d); if (!by.has(w)) by.set(w, []); by.get(w).push(e); }
+    return [...by].sort((a, b) => a[0] - b[0]).slice(-12).map(([w, es]) => ({
+      w, n: es.length,
+      s: Object.fromEntries(PROG_SKILLS.map((sk) => { const v = es.map((e) => e.s?.[sk.id]).filter((x) => x != null); return [sk.id, v.length ? avg(v) : null]; })),
+    }));
+  }
+  function progressChart(weeks) {
+    const W = 640, H = 220, padL = 34, padR = 12, padT = 12, padB = 26;
+    const vals = weeks.flatMap((w) => PROG_SKILLS.map((sk) => w.s[sk.id])).filter((x) => x != null);
+    let lo = Math.max(0, Math.floor((Math.min(...vals) - 3) / 5) * 5), hi = Math.min(100, Math.ceil((Math.max(...vals) + 3) / 5) * 5);
+    if (hi - lo < 10) lo = Math.max(0, hi - 10);
+    const x = (i) => (weeks.length === 1 ? (padL + W - padR) / 2 : padL + (i * (W - padL - padR)) / (weeks.length - 1));
+    const y = (v) => padT + ((hi - v) * (H - padT - padB)) / (hi - lo);
+    const grid = [lo, (lo + hi) / 2, hi].map((v) => `<line x1="${padL}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}" stroke="#ffffff14"/><text x="${padL - 6}" y="${y(v) + 4}" text-anchor="end">${Math.round(v)}</text>`).join('');
+    const every = Math.ceil(weeks.length / 8);
+    const lang = window.I18N.lang;
+    const labels = weeks.map((w, i) => (i % every === 0 || i === weeks.length - 1 ? `<text x="${x(i)}" y="${H - 6}" text-anchor="${weeks.length > 1 && i === 0 ? 'start' : weeks.length > 1 && i === weeks.length - 1 ? 'end' : 'middle'}">${new Date(w.w).toLocaleDateString(lang, { day: 'numeric', month: 'short' })}</text>` : '')).join('');
+    const lines = PROG_SKILLS.map((sk) => {
+      let d = '', pen = false;
+      // una semana sin datos de esa habilidad no corta la línea: se une con la siguiente que tenga
+      weeks.forEach((w, i) => { const v = w.s[sk.id]; if (v == null) return; d += `${pen ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`; pen = true; });
+      const dots = weeks.map((w, i) => (w.s[sk.id] == null ? '' : `<circle cx="${x(i).toFixed(1)}" cy="${y(w.s[sk.id]).toFixed(1)}" r="3.5" fill="${sk.color}"><title>${esc(t(sk.label))}: ${f1(w.s[sk.id])} · ${w.n} replays</title></circle>`)).join('');
+      return `<path d="${d}" fill="none" stroke="${sk.color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>${dots}`;
+    }).join('');
+    return `<svg class="progchart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(t('Tu progreso'))}">${grid}${labels}${lines}</svg>`;
+  }
+  // Frases: el último mes contra los dos meses de antes (contando desde tu replay más nuevo).
+  function trendLines(entries) {
+    const end = entries.at(-1).d, M = 30 * 864e5;
+    const out = [];
+    for (const sk of PROG_SKILLS) {
+      const of = (a, b) => entries.filter((e) => e.d > a && e.d <= b).map((e) => e.s?.[sk.id]).filter((v) => v != null);
+      const now = of(end - M, end), before = of(end - 3 * M, end - M);
+      if (now.length < 3 || before.length < 3) continue;
+      const ch = Math.round(pctCh(avg(now), avg(before)));
+      if (ch >= 3) out.push(`<li class="up">📈 ${t(sk.up, { n: ch })}</li>`);
+      else if (ch <= -3) out.push(`<li class="down">📉 ${t(sk.down, { n: -ch })}</li>`);
+      else out.push(`<li>➖ ${t(sk.flat)}</li>`);
+    }
+    return out;
+  }
+  function renderProgress() {
+    const box = $('#u-progress');
+    if (!box) return;
+    const all = histLoad();
+    if (!all.length) {
+      box.innerHTML = `<section><div class="panel progcard"><h2>${t('Tu progreso')}</h2>
+        <div class="empty" style="background:none;padding:10px 0 4px">${t('Todavía no analizaste replays. Abrí uno en Analizar (o tu carpeta entera en Completo) y acá vas a ver cómo cambia cada habilidad semana a semana.')}</div>
+        <p style="text-align:center;margin:6px 0 0"><a class="btn pri" href="#/analizar">${t('Analizar replay')}</a> <a class="btn" href="#/completo">${t('Análisis completo')}</a></p></div></section>`;
+      return;
+    }
+    // Solo tus replays: los del jugador que más aparece (en Analizar se pueden abrir replays de otros)
+    const cnt = {};
+    for (const e of all) cnt[e.p] = (cnt[e.p] || 0) + 1;
+    const me = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0][0];
+    const mine = all.filter((e) => e.p === me);
+    const weeks = weekly(mine);
+    const trends = trendLines(mine);
+    const lastDays = Math.floor((Date.now() - mine.at(-1).d) / 864e5);
+    box.innerHTML = `<section><div class="panel progcard">
+      <h2>${t('Tu progreso')} <small>${t('{p} · {n} replays analizados · promedio por semana', { p: esc(me), n: mine.length })}</small></h2>
+      ${progressChart(weeks)}
+      <div class="legend">${PROG_SKILLS.map((sk) => `<span><i style="background:${sk.color}"></i>${esc(t(sk.label))}</span>`).join('')}</div>
+      <p class="muted" style="font-size:12px;margin:6px 0 0">${t('Aim y Streams: % de saltos y de streams sin errores · Precisión: tu acc · Sliders: % de sliders sin romper. Un mapa más difícil baja los números: mirá la tendencia, no una semana sola.')}</p>
+      ${weeks.length < 2 ? `<p class="muted" style="font-weight:700">${t('Con replays de más de una semana vas a ver las líneas.')}</p>` : ''}
+      ${trends.length ? `<ul class="trends">${trends.join('')}</ul>` : `<p class="muted" style="font-weight:700">${t('Todavía no hay un mes anterior para comparar: seguí analizando replays y acá aparecen frases como “tu aim mejoró 12%”.')}</p>`}
+      ${lastDays > 30 ? `<p class="muted" style="font-size:13px">${t('Tu replay más nuevo es de hace {n} días.', { n: lastDays })}</p>` : ''}
+      <p class="muted" style="font-size:12px;margin:10px 0 0">${t('Se guarda solo en este dispositivo.')} <button class="linkbtn" id="progClear">${t('Borrar historial')}</button></p>
+    </div></section>`;
+    $('#progClear').onclick = () => {
+      if (!confirm(t('¿Borrar todo tu historial de progreso? No se puede deshacer.'))) return;
+      hist = [];
+      localStorage.removeItem(HIST_KEY);
+      renderProgress();
+    };
   }
 
   // ---------- tarjetas de mapa ----------
@@ -573,6 +721,7 @@
         </div>
       </div>
     </div>
+    ${vsHtml(D.vs)}
 
     <section>
       <h2>${t('Tu replay')} <small>${t('mirá cada error en cámara lenta')}</small></h2>
@@ -1173,13 +1322,14 @@
         const bm = await getBeatmap(todo[i].rep.md5);
         const { analysis } = L.analyzeReplay(todo[i].rep, bm.osu);
         state.replays.set(todo[i].name, todo[i].bytes);
-        mine.push({ a: analysis, name: todo[i].name, player });
+        mine.push({ a: analysis, name: todo[i].name, player, rep: todo[i].rep });
       } catch { skipped++; }
     }
     bar.style.width = '100%';
     status.textContent = t('{n} replays de {p} analizados', { n: mine.length, p: player ?? '—' }) + (skipped ? t(' · {n} salteados (sin mapa, sin datos o no standard)', { n: skipped }) : '');
     $('#cRun').disabled = false;
     setTimeout(() => (prog.hidden = true), 600);
+    histAdd(mine.map((m) => [m.rep, m.a]));
     if (!mine.length) { out.innerHTML = `<div class="error">${t('No pude analizar ningún replay.')}</div>`; return; }
     await renderComplete(mine, player);
   }

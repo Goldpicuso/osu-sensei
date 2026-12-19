@@ -1,7 +1,16 @@
 // osu!sensei — interfaz. Todo el análisis corre en el navegador (lib.js); el servidor local solo
 // entrega archivos que el navegador no puede leer por su cuenta (mapas, música, tus replays, base ranked).
 (function () {
-  const L = window.CoachLib;
+  // Si lib.js no cargó, se prueba una vez más; si tampoco, todo lo que la use muestra un mensaje que se entiende.
+  const LIB_RETRY = 'oc-lib-retry';
+  try {
+    if (window.CoachLib) sessionStorage.removeItem(LIB_RETRY);
+    else if (!sessionStorage.getItem(LIB_RETRY)) { sessionStorage.setItem(LIB_RETRY, '1'); location.reload(); return; }
+  } catch { /* sin sessionStorage no se reintenta */ }
+  const L = window.CoachLib ?? new Proxy({}, { get() { throw new Error(libFailMsg()); } });
+  const libFailMsg = () => (typeof WebAssembly === 'undefined'
+    ? window.I18N.t('No se pudo cargar el analizador: en esta compu está apagado WebAssembly, que hace falta para analizar. Suele apagarlo un antivirus o un programa de "optimizar" Windows.')
+    : window.I18N.t('No se pudo cargar el analizador. Cerrá y volvé a abrir osu!sensei; si sigue igual, avisanos en el Discord con este detalle: {e}', { e: window.libError || 'lib.js' }));
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => [...el.querySelectorAll(s)];
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -250,6 +259,20 @@
 
   // Tarjetas "fantasma" mientras carga
   const skeletonCards = (n = 6) => `<div class="maps">${Array.from({ length: n }, () => '<div class="map skel"><div class="cv"></div><div class="info"><i></i><i></i><i></i></div></div>').join('')}</div>`;
+
+  // ---------- modo liviano (sin animaciones ni desenfoques, para compus flojas) ----------
+  const liteBtn = $('#liteBtn');
+  const showLite = () => {
+    const on = document.documentElement.classList.contains('lite');
+    liteBtn.textContent = on ? t('Modo liviano: prendido') : t('Modo liviano: apagado');
+    liteBtn.setAttribute('aria-pressed', on);
+  };
+  liteBtn.onclick = () => {
+    const on = document.documentElement.classList.toggle('lite');
+    try { localStorage.setItem('osu-coach-lite', on ? '1' : '0'); } catch { /* no pasa nada */ }
+    showLite();
+  };
+  showLite();
 
   // ---------- abrir replays ----------
   const osrInput = $('#osrInput');

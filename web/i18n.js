@@ -4,6 +4,11 @@
 // Los {nombres} se reemplazan por valores: lo que venga de afuera tiene que pasar antes por esc().
 (function () {
   const EN = {
+    'No se pudo cargar el analizador: en esta compu está apagado WebAssembly, que hace falta para analizar. Suele apagarlo un antivirus o un programa de "optimizar" Windows.': 'The analyzer could not load: WebAssembly is turned off on this computer, and it is needed to analyze. An antivirus or a Windows "debloat" tool usually turns it off.',
+    'No se pudo cargar el analizador. Cerrá y volvé a abrir osu!sensei; si sigue igual, avisanos en el Discord con este detalle: {e}': 'The analyzer could not load. Close and reopen osu!sensei; if it still happens, tell us on Discord with this detail: {e}',
+    'Modo liviano: prendido': 'Lite mode: on',
+    'Modo liviano: apagado': 'Lite mode: off',
+    'Sin animaciones ni desenfoques: ayuda si la página va lenta': 'No animations or blur: helps if the page feels slow',
     "🔍 Mapas parecidos": "🔍 Similar maps",
     "Ese mapa no está en la base (solo tiene mapas ranked, loved, qualified y pending de 1.5★ para arriba). Buscá otro arriba.": "That map isn’t in the database (it only has ranked, loved, qualified and pending maps from 1.5★ up). Search for another one above.",
     "Teclas": "Keys",
@@ -717,6 +722,11 @@
   };
   // Русский перевод. Ключи — те же испанские строки, что и в EN.
   const RU = {
+    "No se pudo cargar el analizador: en esta compu está apagado WebAssembly, que hace falta para analizar. Suele apagarlo un antivirus o un programa de \"optimizar\" Windows.": "Не удалось загрузить анализатор: на этом компьютере отключён WebAssembly, а он нужен для анализа. Обычно его отключает антивирус или программа для «оптимизации» Windows.",
+    "No se pudo cargar el analizador. Cerrá y volvé a abrir osu!sensei; si sigue igual, avisanos en el Discord con este detalle: {e}": "Не удалось загрузить анализатор. Закройте и снова откройте osu!sensei; если не поможет, напишите нам в Discord и укажите: {e}",
+    "Modo liviano: prendido": "Лёгкий режим: вкл.",
+    "Modo liviano: apagado": "Лёгкий режим: выкл.",
+    "Sin animaciones ni desenfoques: ayuda si la página va lenta": "Без анимаций и размытия: помогает, если страница тормозит",
     "🔍 Mapas parecidos": "🔍 Похожие карты",
     "Ese mapa no está en la base (solo tiene mapas ranked, loved, qualified y pending de 1.5★ para arriba). Buscá otro arriba.": "Этой карты нет в базе (там только ranked, loved, qualified и pending карты от 1.5★). Найди другую выше.",
     "Teclas": "Клавиши",

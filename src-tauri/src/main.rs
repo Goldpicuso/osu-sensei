@@ -39,6 +39,53 @@ fn ctx() -> &'static Ctx {
     CTX.get().expect("ctx")
 }
 
+// ---------- abrir links y archivos con los programas de la compu ----------
+// En Linux, el AppImage apunta variables como LD_LIBRARY_PATH a las librerías que trae adentro. Si xdg-open las hereda,
+// el navegador (o el mismo /bin/sh) carga esas librerías y no abre: se le sacan las rutas que son del AppImage.
+#[cfg(any(target_os = "linux", test))]
+fn without_appdir(value: &str, appdir: &str) -> Option<String> {
+    let dir = appdir.trim_end_matches('/');
+    let ours = |p: &str| p.strip_prefix(dir).is_some_and(|r| r.is_empty() || r.starts_with('/'));
+    if dir.is_empty() || !value.split(':').any(ours) { return Some(value.to_string()); }
+    let rest: Vec<&str> = value.split(':').filter(|p| !p.is_empty() && !ours(p)).collect();
+    (!rest.is_empty()).then(|| rest.join(":"))
+}
+
+#[cfg(target_os = "linux")]
+fn open_out(_app: &AppHandle, target: &str) -> Result<(), String> {
+    let mut cmd = std::process::Command::new("xdg-open");
+    cmd.arg(target);
+    if let Ok(dir) = std::env::var("APPDIR") {
+        for (k, v) in std::env::vars_os() {
+            let Some(v) = v.to_str() else { continue };
+            match without_appdir(v, &dir) {
+                Some(clean) if clean == v => {}
+                Some(clean) => { cmd.env(&k, clean); }
+                None => { cmd.env_remove(&k); }
+            }
+        }
+        // Estas las pone el arranque del AppImage para su propia ventana.
+        for k in ["APPDIR", "APPIMAGE", "ARGV0", "GDK_BACKEND", "GTK_THEME"] { cmd.env_remove(k); }
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("xdg-open: {e}"))?;
+    // Si falla, falla enseguida. Si sigue andando (algunos navegadores quedan colgados de xdg-open), es que abrió.
+    for _ in 0..20 {
+        match child.try_wait() {
+            Ok(Some(s)) if s.success() => return Ok(()),
+            Ok(Some(s)) => return Err(format!("xdg-open: {s}")),
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    std::thread::spawn(move || { let _ = child.wait(); });
+    Ok(())
+}
+#[cfg(not(target_os = "linux"))]
+fn open_out(app: &AppHandle, target: &str) -> Result<(), String> {
+    if target.starts_with("https://") || target.starts_with("http://") { app.opener().open_url(target, None::<&str>) }
+    else { app.opener().open_path(target, None::<&str>) }.map_err(|e| e.to_string())
+}
+
 // ---------- dónde está osu! ----------
 fn looks_like_osu(d: &Path) -> bool {
     d.join("osu!.exe").is_file() || d.join("Songs").is_dir()
@@ -431,9 +478,9 @@ fn api(app: &AppHandle, req: &Request<Vec<u8>>, parts: &[String], query: &str) -
         "open" => {
             let url = query.split('&').find_map(|kv| kv.strip_prefix("url=")).map(pct_decode).unwrap_or_default();
             if !(url.starts_with("https://") || url.starts_with("http://")) { return json_res(400, json!({ "error": "Link no válido." })); }
-            match app.opener().open_url(url, None::<&str>) {
+            match open_out(app, &url) {
                 Ok(()) => json_res(200, json!({ "ok": true })),
-                Err(e) => json_res(500, json!({ "error": e.to_string() })),
+                Err(e) => json_res(500, json!({ "error": e })),
             }
         }
         "pickosu" => pick_osu(app),
@@ -524,7 +571,7 @@ fn app_login(app: AppHandle) -> Result<(), String> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let url = format!("{API}/api/login?return={}", pct_encode(&format!("http://127.0.0.1:{port}/")));
-    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())?;
+    open_out(&app, &url)?;
     std::thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
             let mut line = String::new();
@@ -574,7 +621,7 @@ fn download(app: &AppHandle, set: &str) -> Res {
     let stable = osu_dir().map(|d| d.join("Songs")).filter(|d| d.is_dir())
         .map(|d| fs::copy(&file, d.join(format!("{set}.osz"))).is_ok()).unwrap_or(false);
     // Si no, se abre con el programa que tenga la compu para .osz (por ejemplo lazer).
-    let opened = stable || app.opener().open_path(file.to_string_lossy(), None::<&str>).is_ok();
+    let opened = stable || open_out(app, &file.to_string_lossy()).is_ok();
     if opened { json_res(200, json!({ "ok": true })) } else {
         let _ = app.opener().reveal_item_in_dir(&file);
         json_res(200, json!({ "ok": false, "error": "Lo bajé, pero no pude abrir osu!: te muestro el archivo." }))
@@ -671,7 +718,19 @@ fn handle(app: &AppHandle, req: &Request<Vec<u8>>) -> Res {
     empty(404)
 }
 
+// Desde la ventana: en otro hilo, para no congelarla mientras se abre el navegador.
+fn open_later(app: &AppHandle, url: &str) {
+    let (app, url) = (app.clone(), url.to_string());
+    std::thread::spawn(move || { let _ = open_out(&app, &url); });
+}
+
 fn main() {
+    // Linux: con algunas placas (Intel) WebKit pierde memoria de video con DMA-BUF hasta que la app se cuelga.
+    // Para volver a prenderlo: WEBKIT_DISABLE_DMABUF_RENDERER=0 antes de abrir la app.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -692,13 +751,15 @@ fn main() {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::CustomProtocol("coach://localhost/".parse().unwrap()))
                 .on_navigation(move |url| {
                     let ok = is_internal(url);
-                    if !ok { let _ = h1.opener().open_url(url.as_str(), None::<&str>); }
+                    if !ok { open_later(&h1, url.as_str()); }
                     ok
                 })
                 .on_new_window(move |url, _| {
-                    let _ = h2.opener().open_url(url.as_str(), None::<&str>);
+                    open_later(&h2, url.as_str());
                     NewWindowResponse::Deny
                 })
+                // Los replays que se arrastran los recibe la página (web/app.js), no Tauri.
+                .disable_drag_drop_handler()
                 .title("osu!sensei")
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(900.0, 600.0)
@@ -707,4 +768,17 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("no se pudo abrir osu!sensei");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_appdir;
+    #[test]
+    fn saca_solo_lo_del_appimage() {
+        let d = "/tmp/.mount_osu1";
+        assert_eq!(without_appdir("/tmp/.mount_osu1/usr/lib:/opt/lib", d).as_deref(), Some("/opt/lib"));
+        assert_eq!(without_appdir("/tmp/.mount_osu1/usr/lib:", d), None);
+        assert_eq!(without_appdir("/tmp/.mount_osu12/lib", d).as_deref(), Some("/tmp/.mount_osu12/lib"));
+        assert_eq!(without_appdir("a::b", d).as_deref(), Some("a::b"));
+    }
 }

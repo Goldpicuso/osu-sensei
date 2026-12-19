@@ -12,6 +12,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
 <link rel="icon" type="image/svg+xml" href="logo.svg">
+<script>try { if (localStorage.getItem('osu-coach-lite') === '1') document.documentElement.classList.add('lite'); } catch (e) {}</script>
 <script src="i18n.js"></script>
 </head>
 <body>
@@ -34,7 +35,7 @@
   (function () {
     var el = document.getElementById('intro');
     I18N.apply(el);
-    if (sessionStorage.getItem('oc-intro') || matchMedia('(prefers-reduced-motion: reduce)').matches) { el.remove(); return; }
+    if (sessionStorage.getItem('oc-intro') || document.documentElement.classList.contains('lite') || matchMedia('(prefers-reduced-motion: reduce)').matches) { el.remove(); return; }
     sessionStorage.setItem('oc-intro', '1');
     document.documentElement.classList.add('intro-on');
     setTimeout(function () { el.classList.add('out'); document.documentElement.classList.remove('intro-on'); }, 1500);
@@ -200,6 +201,7 @@
 <footer>
   <div class="credit">© 2026 osu!sensei · <span data-t>creado por</span> <a href="https://osu.ppy.sh/users/GoldPicuso" target="_blank" rel="noopener">GoldPicuso</a><a id="appLink" class="applink" href="https://github.com/Goldpicuso/osu-coach/releases/latest" target="_blank" rel="noopener" data-t>⬇ App para Windows y Linux</a><a id="discordLink" class="discord" target="_blank" rel="noopener" hidden data-t>Unite al Discord</a><a class="support" href="https://ko-fi.com/goldpicuso" target="_blank" rel="noopener" data-t>Apoyame si gustas ☕</a></div>
   <div data-t>proyecto de la comunidad, no afiliado a osu! ni a ppy · los mapas, portadas y previews son de osu! · los análisis se hacen en tu navegador</div>
+  <div><button type="button" class="litebtn" id="liteBtn" title="Sin animaciones ni desenfoques: ayuda si la página va lenta" data-t-attr="title"></button></div>
 </footer>
 
 <!-- Volumen de las canciones: flotante, se puede arrastrar desde ⠿ -->
@@ -210,6 +212,12 @@
 </div>
 
 <input type="file" id="osrInput" accept=".osr" hidden>
+<script>
+  // Si lib.js falla, se guarda el motivo para mostrarlo (app.js).
+  addEventListener('error', function (e) {
+    if (/\blib\.js/.test(e.filename || (e.target && e.target.src) || '')) window.libError = e.message || 'lib.js';
+  }, true);
+</script>
 <script src="lib.js"></script>
 <script src="viewer.js"></script>
 <script src="skin.js"></script>

@@ -1,0 +1,67 @@
+# Arma la app para probarla SIN publicarla: no crea una versión ni le avisa a nadie.
+# Corre sola cuando se sube un cambio de la app (src-tauri/), o a mano: Actions → "Versión de prueba" → Run workflow.
+# Los archivos quedan abajo de todo en la página de esa corrida ("Artifacts"), por 14 días. Para bajarlos hay que tener cuenta de GitHub.
+name: Versión de prueba
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['src-tauri/**', '.github/workflows/test-app.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-app
+  cancel-in-progress: true
+
+jobs:
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows, os: windows-latest, bundles: nsis }
+          # El mismo Ubuntu que release-app.yml: el AppImage tiene que salir igual al que se publica.
+          - { name: linux, os: ubuntu-22.04, bundles: 'appimage,deb' }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Programas que necesita Tauri en Linux
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+          sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - run: npm ci
+
+      # Sin los archivos de actualización: así no hace falta la llave que firma las versiones.
+      - name: Armar la app
+        shell: bash
+        run: |
+          echo '{"bundle":{"createUpdaterArtifacts":false}}' > "$RUNNER_TEMP/prueba.json"
+          npx tauri build --bundles ${{ matrix.bundles }} --config "$RUNNER_TEMP/prueba.json"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: osu-sensei-prueba-${{ matrix.name }}
+          path: |
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/deb/*.deb
+          if-no-files-found: error
+          retention-days: 14

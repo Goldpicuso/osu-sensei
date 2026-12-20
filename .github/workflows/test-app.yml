@@ -1,5 +1,5 @@
 # Arma la app para probarla SIN publicarla: no crea una versión ni le avisa a nadie.
-# Corre sola cuando se sube un cambio de la app (src-tauri/), o a mano: Actions → "Versión de prueba" → Run workflow.
+# Corre sola cuando se sube un cambio de la app (src-tauri/ o web/), o a mano: Actions → "Versión de prueba" → Run workflow.
 # Los archivos quedan abajo de todo en la página de esa corrida ("Artifacts"), por 14 días. Para bajarlos hay que tener cuenta de GitHub.
 name: Versión de prueba
 
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['src-tauri/**', '.github/workflows/test-app.yml']
+    paths: ['src-tauri/**', 'web/**', '.github/workflows/test-app.yml']
 
 permissions:
   contents: read

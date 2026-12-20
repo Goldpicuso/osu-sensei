@@ -12,7 +12,8 @@ import { fingerprint } from '../../src/fingerprint.js';
 export function mapInfoFromOsu(osuText, extra = {}) {
   const fp = fingerprint(new BeatmapDecoder().decodeFromString(osuText, { parseStoryboard: false }));
   if (!fp) return null;
-  const p = mapPp(osuText);
+  let p = null;
+  try { p = mapPp(osuText); } catch { /* sin pp */ }
   return { ...fp, ...extra, stars: extra.stars ?? p?.nm?.stars ?? fp.stars, pp: p };
 }
 

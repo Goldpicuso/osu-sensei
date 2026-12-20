@@ -4,7 +4,6 @@
 // Los {nombres} se reemplazan por valores: lo que venga de afuera tiene que pasar antes por esc().
 (function () {
   const EN = {
-    'No se pudo cargar el analizador: en esta compu está apagado WebAssembly, que hace falta para analizar. Suele apagarlo un antivirus o un programa de "optimizar" Windows.': 'The analyzer could not load: WebAssembly is turned off on this computer, and it is needed to analyze. An antivirus or a Windows "debloat" tool usually turns it off.',
     'No se pudo cargar el analizador. Cerrá y volvé a abrir osu!sensei; si sigue igual, avisanos en el Discord con este detalle: {e}': 'The analyzer could not load. Close and reopen osu!sensei; if it still happens, tell us on Discord with this detail: {e}',
     'Modo liviano: prendido': 'Lite mode: on',
     'Modo liviano: apagado': 'Lite mode: off',
@@ -722,7 +721,6 @@
   };
   // Русский перевод. Ключи — те же испанские строки, что и в EN.
   const RU = {
-    "No se pudo cargar el analizador: en esta compu está apagado WebAssembly, que hace falta para analizar. Suele apagarlo un antivirus o un programa de \"optimizar\" Windows.": "Не удалось загрузить анализатор: на этом компьютере отключён WebAssembly, а он нужен для анализа. Обычно его отключает антивирус или программа для «оптимизации» Windows.",
     "No se pudo cargar el analizador. Cerrá y volvé a abrir osu!sensei; si sigue igual, avisanos en el Discord con este detalle: {e}": "Не удалось загрузить анализатор. Закройте и снова откройте osu!sensei; если не поможет, напишите нам в Discord и укажите: {e}",
     "Modo liviano: prendido": "Лёгкий режим: вкл.",
     "Modo liviano: apagado": "Лёгкий режим: выкл.",

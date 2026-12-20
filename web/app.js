@@ -8,9 +8,7 @@
     else if (!sessionStorage.getItem(LIB_RETRY)) { sessionStorage.setItem(LIB_RETRY, '1'); location.reload(); return; }
   } catch { /* sin sessionStorage no se reintenta */ }
   const L = window.CoachLib ?? new Proxy({}, { get() { throw new Error(libFailMsg()); } });
-  const libFailMsg = () => (typeof WebAssembly === 'undefined'
-    ? window.I18N.t('No se pudo cargar el analizador: en esta compu está apagado WebAssembly, que hace falta para analizar. Suele apagarlo un antivirus o un programa de "optimizar" Windows.')
-    : window.I18N.t('No se pudo cargar el analizador. Cerrá y volvé a abrir osu!sensei; si sigue igual, avisanos en el Discord con este detalle: {e}', { e: window.libError || 'lib.js' }));
+  const libFailMsg = () => window.I18N.t('No se pudo cargar el analizador. Cerrá y volvé a abrir osu!sensei; si sigue igual, avisanos en el Discord con este detalle: {e}', { e: window.libError || 'lib.js' });
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => [...el.querySelectorAll(s)];
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

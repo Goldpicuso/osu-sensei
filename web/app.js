@@ -186,7 +186,7 @@
     }
     $$('.view').forEach((v) => (v.hidden = v.id !== `view-${tab}`));
     $$('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
-    if (tab === 'mapas') { initSimilar(); renderNewWeek(); }
+    if (tab === 'mapas') { initSimilar(); renderNewWeek(); renderSkillLv(); }
     if (tab === 'perfil') renderProgress();
     if (tab === 'descargas') renderPack();
     if (tab === 'pack') renderShared();
@@ -272,6 +272,66 @@
   };
   showLite();
 
+  // Sin WebAssembly no hay pp aproximado (y las estrellas salen un poco distintas): se avisa una vez, para que no parezca un error.
+  if (window.osuSenseiNoPP) {
+    try { if (!sessionStorage.getItem('oc-nopp')) { sessionStorage.setItem('oc-nopp', '1'); setTimeout(() => notify(t('En esta compu no se puede calcular el pp aproximado: el resto anda igual, y las estrellas pueden variar un poco.'), 9000), 1500); } } catch { /* no pasa nada */ }
+  }
+
+  // ---------- novedades: una tarjeta que aparece una sola vez por versión ----------
+  // Para la próxima versión: cambiá NEWS_V y la lista NEWS (y sus traducciones).
+  const NEWS_V = '0.8', NEWS_KEY = 'osu-coach-news';
+  const NEWS = [
+    ['🎯', 'Tu nivel por habilidad: cada habilidad con sus propias estrellas, arriba de Mapas. Sale de tu top de osu! y se ajusta solo.'],
+    ['🎭', 'HD, HR y DT/NC en Mapas, Parecidos y el Plan de práctica.'],
+    ['🔍', 'Analizá tus replays desde el Plan: un botón en cada mapa.'],
+    ['📈', 'Aim y ritmo en Analizar (dónde golpeás, temprano o tarde, tus streams), y lo que te pasa siempre va aparte.'],
+    ['💾', 'Abajo de todo: exportar tus datos y modo liviano.'],
+  ];
+  function showNews() {
+    let seen = null;
+    try { seen = localStorage.getItem(NEWS_KEY); localStorage.setItem(NEWS_KEY, NEWS_V); } catch { return; }
+    if (seen === NEWS_V) return;
+    document.body.insertAdjacentHTML('beforeend', `<div id="news" class="news" role="dialog" aria-labelledby="newsH">
+      <button class="x" title="${t('Cerrar')}">✕</button>
+      <h3 id="newsH">${t('Novedades de osu!sensei {v}', { v: NEWS_V })}</h3>
+      <ul>${NEWS.map(([i, x]) => `<li><span>${i}</span>${t(x)}</li>`).join('')}</ul>
+      <div class="news-b"><a class="btn pri" href="#/habilidad" data-newsgo>${t('Ver tu nivel')}</a><button class="btn" data-newsok>${t('Entendido')}</button></div>
+    </div>`);
+    const box = $('#news'), close = () => box.remove();
+    $('.x', box).onclick = close; $('[data-newsok]', box).onclick = close; $('[data-newsgo]', box).onclick = close;
+  }
+  setTimeout(showNews, document.documentElement.classList.contains('intro-on') ? 2300 : 800);
+
+  // ---------- exportar / importar tus datos (historial, plan, nivel, marcas, pack...) ----------
+  // Todo vive en este navegador o en la app; con esto se pasa de uno a otro, o a otra compu. Nada va a ningún servidor.
+  const DATA_PREFIX = 'osu-coach-';
+  $('#dataExport').onclick = async () => {
+    const data = {};
+    for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith(DATA_PREFIX) && k !== 'osu-coach-login') data[k] = localStorage.getItem(k); }
+    const body = JSON.stringify({ app: 'osu!sensei', version: 1, date: new Date().toISOString(), data });
+    if (state.desktop) { // la app no baja archivos como un navegador: elige dónde guardarlo
+      const r = await fetch(apiUrl('savedata'), { method: 'POST', body }).then((x) => x.json()).catch(() => ({}));
+      if (r.ok) notify(t('Listo: guardé tus datos.')); else if (r.error) notify(err(r.error), 6000);
+      return;
+    }
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([body], { type: 'application/json' })), download: 'osu-sensei-mis-datos.json' });
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    notify(t('Listo: guardé tus datos.'));
+  };
+  $('#dataImport').onclick = () => $('#dataFile').click();
+  $('#dataFile').onchange = async (e) => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (!f) return;
+    let j = null;
+    try { j = JSON.parse(await f.text()); } catch { /* no es JSON */ }
+    if (j?.app !== 'osu!sensei' || typeof j.data !== 'object') { notify(t('Ese archivo no es de osu!sensei.'), 5000); return; }
+    const keys = Object.keys(j.data).filter((k) => k.startsWith(DATA_PREFIX) && k !== 'osu-coach-login');
+    if (!confirm(t('Esto reemplaza tus datos de acá (historial, plan, nivel y marcas) por los del archivo del {d}. ¿Seguimos?', { d: new Date(j.date).toLocaleDateString(window.I18N.lang) }))) return;
+    for (let i = localStorage.length - 1; i >= 0; i--) { const k = localStorage.key(i); if (k.startsWith(DATA_PREFIX) && k !== 'osu-coach-login' && k !== 'osu-coach-lang') localStorage.removeItem(k); }
+    for (const k of keys) localStorage.setItem(k, j.data[k]);
+    location.reload();
+  };
+
   // ---------- abrir replays ----------
   const osrInput = $('#osrInput');
   $('#navOpen').onclick = () => osrInput.click();
@@ -327,8 +387,8 @@
       // Sin la música en tu PC (web, o lazer): se baja el mapa del espejo y se saca la canción de ahí.
       viewer.setId = analysis.map.setId; viewer.audioFile = audioFile;
       const db = await loadDb();
-      // Jugado con DT: el nivel ya sale con DT (estrellas y BPM con el mod), así que se recomiendan mapas para jugar con DT.
-      const sections = recs(db, L.collectWeaknesses([analysis]), L.playerLevel(analysis), [analysis.md5], true, null, analysis.map.rate > 1);
+      // Jugado con mods (DT, HR, HD): el nivel ya sale con esos mods (estrellas y BPM), así que se recomiendan mapas para jugar con ellos.
+      const sections = recs(db, L.collectWeaknesses([analysis]), L.playerLevel(analysis), [analysis.md5], true, null, normMods(analysis.map.rate > 1 ? 'DT' + (analysis.map.mods ?? '') : analysis.map.mods));
       const vs = vsAverage(rep, analysis); // antes de guardarlo, así no se compara consigo mismo
       histAdd([[rep, analysis]]);
       renderAnalysis({ analysis, viewer, sections, vs, rep });
@@ -375,7 +435,7 @@
       const k = histKey(rep);
       if (have.has(k)) continue;
       have.add(k); added++;
-      h.push({ k, d: +new Date(rep.score.info.date) || Date.now(), md5: A.md5, id: A.map.beatmapId ?? null, st: r1(A.map.stars), mods: A.map.mods, acc: r1(A.score.accuracy * 100), mi: A.score.misses, c: A.score.maxCombo, fc: A.score.fullCombo, ...(A.score.failedAt != null ? { f: 1 } : {}), p: rep.player, s: skillScores(A), w: [...new Set((A.findings ?? []).map((f) => f.id).filter((id) => id && L.FOCUS[id]))] });
+      h.push({ k, d: +new Date(rep.score.info.date) || Date.now(), md5: A.md5, id: A.map.beatmapId ?? null, st: r1(A.map.stars), b: A.map.bpm, mods: A.map.mods, acc: r1(A.score.accuracy * 100), mi: A.score.misses, c: A.score.maxCombo, fc: A.score.fullCombo, ...(A.score.failedAt != null ? { f: 1 } : {}), p: rep.player, s: skillScores(A), w: [...new Set((A.findings ?? []).map((f) => f.id).filter((id) => id && L.FOCUS[id]))], fw: [...new Set((A.findings ?? []).map((f) => f.id).filter(Boolean))] });
     }
     if (!added) return;
     h.sort((a, b) => a.d - b.d);
@@ -434,20 +494,54 @@
     return `<svg class="progchart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(t('Tu progreso'))}">${grid}${labels}${lines}</svg>`;
   }
   // Frases: el último mes contra los dos meses de antes (contando desde tu replay más nuevo).
+  // El último mes contra los dos de antes. Si alcanza, solo con partidas de dificultad parecida (±0,5★ de lo que
+  // jugás ahora): así jugar mapas más difíciles no parece que empeoraste, ni jugar más fáciles que mejoraste.
   function trendLines(entries) {
-    const end = entries.at(-1).d, M = 30 * 864e5;
+    const end = entries.at(-1).d, M = 30 * 864e5, D = 864e5;
     const out = [];
+    const win = (a, b) => entries.filter((e) => e.d > a && e.d <= b);
+    const nowE = win(end - M, end), befE = win(end - 3 * M, end - M);
+    const mid = median(nowE.map((e) => e.st).filter(Boolean));
+    const near = (es) => es.filter((e) => e.st && Math.abs(e.st - mid) <= 0.5);
+    const same = near(nowE).length >= 5 && near(befE).length >= 5;
+    const [A1, B1] = same ? [near(nowE), near(befE)] : [nowE, befE];
     for (const sk of PROG_SKILLS) {
-      const of = (a, b) => entries.filter((e) => e.d > a && e.d <= b).map((e) => e.s?.[sk.id]).filter((v) => v != null);
-      const now = of(end - M, end), before = of(end - 3 * M, end - M);
+      const vals = (es) => es.map((e) => e.s?.[sk.id]).filter((v) => v != null);
+      const now = vals(A1), before = vals(B1);
       if (now.length < 3 || before.length < 3) continue;
       const ch = Math.round(pctCh(avg(now), avg(before)));
       if (ch >= 3) out.push(`<li class="up">📈 ${t(sk.up, { n: ch })}</li>`);
       else if (ch <= -3) out.push(`<li class="down">📉 ${t(sk.down, { n: -ch })}</li>`);
       else out.push(`<li>➖ ${t(sk.flat)}</li>`);
     }
+    if (out.length && same) out.push(`<li class="note">${t('Comparado a dificultad parecida (★{a} a ★{b}): un mapa más difícil no te baja los números.', { a: f1(mid - 0.5), b: f1(mid + 0.5) })}</li>`);
+    // ¿Jugás siempre lo mismo? Estrellas (y BPM) parecidas semana a semana en las últimas 6 semanas.
+    const wk = new Map();
+    for (const e of win(end - 42 * D, end)) if (e.st) { const w = weekOf(e.d); if (!wk.has(w)) wk.set(w, []); wk.get(w).push(e); }
+    const meds = [...wk.values()].filter((es) => es.length >= 3).map((es) => median(es.map((e) => e.st)));
+    if (meds.length >= 4 && Math.max(...meds) - Math.min(...meds) <= 0.35) {
+      const recent = win(end - 42 * D, end), bpms = recent.map((e) => e.b).filter(Boolean);
+      out.push(`<li class="tip">💡 ${t('Hace {n} semanas que jugás mapas de ★{s}{b}. Si te salen cada vez mejor, es momento de subir un poco.', { n: meds.length, s: f1(median(recent.map((e) => e.st).filter(Boolean))), b: bpms.length >= 5 ? t(' y ~{x} BPM', { x: Math.round(median(bpms)) }) : '' })}</li>`);
+    }
     return out;
   }
+  // Cómo te va con cada mod: tu precisión con ese mod contra sin mods, en mapas de estrellas parecidas (±0,5★).
+  // Las partidas falladas no cuentan. Devuelve [{ mk, d (puntos de precisión), n }], lo peor primero.
+  function modStats(entries) {
+    const ok = entries.slice(-150).filter((e) => !e.f && e.acc != null && e.st && !/EZ|HT|FL/.test(e.mods ?? ''));
+    const nm = ok.filter((e) => !normMods(e.mods));
+    const by = {};
+    for (const e of ok) { const mk = normMods(e.mods); if (mk) (by[mk] ??= []).push(e); }
+    const out = [];
+    for (const [mk, es] of Object.entries(by)) {
+      const ds = es.map((e) => { const m = nm.filter((x) => Math.abs(x.st - e.st) <= 0.5); return m.length >= 2 ? e.acc - avg(m.map((x) => x.acc)) : null; }).filter((v) => v != null);
+      if (es.length >= 5 && ds.length >= 4) out.push({ mk, d: avg(ds), n: es.length });
+    }
+    return out.sort((a, b) => a.d - b.d);
+  }
+  const modLines = (entries) => modStats(entries).map(({ mk, d, n }) => (Math.abs(d) < 1
+    ? `<li>🎭 ${t('Con {m} te va igual que sin mods ({n} partidas, a estrellas parecidas).', { m: mk, n })}</li>`
+    : `<li class="${d < 0 ? 'down' : 'up'}">🎭 ${t(d < 0 ? 'Con {m} tu precisión es {x}% más baja que sin mods, a estrellas parecidas ({n} partidas).' : 'Con {m} tu precisión es {x}% más alta que sin mods, a estrellas parecidas ({n} partidas).', { m: mk, x: f1(Math.abs(d)), n })}</li>`));
   // Solo tus replays: los del jugador que más aparece (en Analizar se pueden abrir replays de otros)
   function myHist() {
     const all = histLoad();
@@ -468,7 +562,7 @@
       return;
     }
     const weeks = weekly(mine);
-    const trends = trendLines(mine);
+    const trends = [...trendLines(mine), ...modLines(mine)];
     const lastDays = Math.floor((Date.now() - mine.at(-1).d) / 864e5);
     box.innerHTML = `<section><div class="panel progcard">
       <h2>${t('Tu progreso')} <small>${t('{p} · {n} replays analizados · promedio por semana', { p: esc(me), n: mine.length })}</small></h2>
@@ -684,7 +778,7 @@
         <div class="t">${esc(m.title)}</div>
         <div class="a">${esc(m.artist)}</div>
         <div class="v">[${esc(m.version)}]</div>
-        <div class="badges">${m.dt ? `<span class="tag mods" title="${t('Estrellas, BPM, duración, AR y OD con DT')}">DT</span>` : ''}${starBadge(m.stars)}${statusTag(m)}${m.owned ? `<span class="tag owned">${t('✓ LO TENÉS')}</span>` : ''}</div>
+        <div class="badges">${modTag(m) ? `<span class="tag mods" title="${esc(t('Estrellas, BPM, AR, OD y CS con {m}', { m: modTag(m) }))}">${modTag(m)}</span>` : ''}${starBadge(m.stars)}${statusTag(m)}${m.owned ? `<span class="tag owned">${t('✓ LO TENÉS')}</span>` : ''}</div>
       </div>
       <div class="mid">
         ${score != null ? `<div class="fit">${Math.round(score)}% ${label}</div>` : ''}
@@ -692,14 +786,14 @@
         <div class="by">${mmss(m.length)} · ${Math.round(m.bpm)} BPM</div>
         ${note ? `<div class="voted">${esc(note)}</div>` : ''}
         ${voted ? `<div class="voted" title="${t('Los jugadores de osu! votaron este mapa con ese tag')}">${t('✓ votado: {x}', { x: esc(voted.split('/').pop()) })}</div>` : ''}
-        ${m.pp?.[ppKey] ? `<div class="pp" title="${t('pp aproximado · sin mods: SS {a}pp / 98% {b}pp · con DT: SS {c}pp / 98% {d}pp', { a: m.pp.nm?.ss, b: m.pp.nm?.[98], c: m.pp.dt?.ss ?? '?', d: m.pp.dt?.[98] ?? '?' })}">≈ <b>${m.pp[ppKey].ss}pp</b> SS · ${m.pp[ppKey][98]}pp 98%${ppKey === 'dt' ? ' (DT)' : ''}</div>` : ''}
+        ${m.pp?.[ppKey] ? `<div class="pp" title="${t('pp aproximado · sin mods: SS {a}pp / 98% {b}pp · con DT: SS {c}pp / 98% {d}pp', { a: m.pp.nm?.ss, b: m.pp.nm?.[98], c: m.pp.dt?.ss ?? '?', d: m.pp.dt?.[98] ?? '?' })}">≈ <b>${m.pp[ppKey].ss}pp</b> SS${m.pp[ppKey][98] != null ? ` · ${m.pp[ppKey][98]}pp 98%` : ''}${ppKey !== 'nm' ? ` (${ppKey.toUpperCase()})` : ''}</div>` : ''}
       </div>
       <div class="stats"><span>AR</span>${f1(m.ar)}<span>CS</span>${f1(m.cs)}<span>OD</span>${f1(m.od)}<span>HP</span>${f1(m.hp)}</div>
       <div class="actions">
         ${id ? `<a href="https://osu.ppy.sh/b/${id}" target="_blank" rel="noopener">${t('abrir en osu!')}</a>` : ''}
         ${id ? `<a href="osu://b/${id}" title="${t('Requiere osu!supporter')}">osu!direct</a>` : ''}
         ${set ? `<a href="${mirror(set)}" title="${t('Descarga desde osu.direct (sin iniciar sesión)')}">⬇ .osz</a>` : ''}
-        <button data-similar="${m.md5 ?? ''}">${t('parecidos')}</button>
+        <button data-similar="${m.md5 ?? ''}" data-similar-mods="${modTag(m)}">${t('parecidos')}</button>
         ${set && m.md5 ? `<button data-pack="${m.md5}">${packHas(m) ? t('✓ en el pack') : t('+ pack')}</button>` : ''}
       </div>
       ${(fb && m.md5) || m.tags?.length ? `<div class="mtools">
@@ -725,12 +819,102 @@
       return;
     }
     const s = e.target.closest('[data-similar]');
-    if (s && s.dataset.similar) { similarState.refs = []; location.hash = '#/parecidos'; loadDb().then((db) => { const m = db.byMd5.get(s.dataset.similar); if (m) addRef(m); }); }
+    if (s && s.dataset.similar) { similarState.refs = []; setSimMods(s.dataset.similarMods); location.hash = '#/parecidos'; loadDb().then((db) => { const m = db.byMd5.get(s.dataset.similar); if (m) addRef(m); }); }
     const si = e.target.closest('[data-similar-id]');
-    if (si) { similarState.refs = []; location.hash = '#/parecidos'; loadDb().then((db) => { const m = db.byId.get(Number(si.dataset.similarId)); if (m) addRef(m); else { similarState.missing = true; renderSimilar(); } }); }
+    if (si) { similarState.refs = []; setSimMods(si.dataset.similarMods); location.hash = '#/parecidos'; loadDb().then((db) => { const m = db.byId.get(Number(si.dataset.similarId)); if (m) addRef(m); else { similarState.missing = true; renderSimilar(); } }); }
   });
 
   // ---------- render del análisis ----------
+  // ---------- aim y ritmo: siempre a la vista, aunque no llegue a ser un problema ----------
+  // 1) dónde golpeás en los saltos (la flecha es la dirección del salto), 2) temprano o tarde, 3) cómo tocás en los streams.
+  function aimRhythmHtml(A) {
+    const lim = (v) => Math.max(-2.3, Math.min(2.3, v));
+    const dotCol = (r) => (r === 300 ? 'var(--great)' : r === 100 ? 'var(--ok)' : r === 50 ? 'var(--meh)' : 'var(--miss)');
+    const pts = A.aim?.points ?? [];
+    let aim;
+    if (pts.length >= 8) {
+      const R = 44, C = 115, mf = avg(pts.map((p) => p[0])), ms = avg(pts.map((p) => Math.abs(p[1])));
+      const dots = pts.map(([f, s, r]) => `<circle cx="${(C + lim(f) * R).toFixed(1)}" cy="${(C + lim(s) * R).toFixed(1)}" r="3.2" fill="${dotCol(r)}" opacity=".75"/>`).join('');
+      const pct = Math.round(Math.abs(mf) * 100);
+      const msg = pct < 10 ? t('Golpeás centrado en los saltos.')
+        : mf > 0 ? t('Te pasás: en promedio golpeás {p}% de un radio más allá del centro.', { p: pct })
+        : t('No llegás: en promedio golpeás {p}% de un radio antes del centro.', { p: pct });
+      aim = `<svg class="ar-aim" viewBox="0 0 230 230" role="img" aria-label="${esc(msg)}">
+          <circle cx="${C}" cy="${C}" r="${R * 2}" class="ring2"/><circle cx="${C}" cy="${C}" r="${R}" class="ring"/>
+          <line x1="${C - R * 2.3}" y1="${C}" x2="${C + R * 2.3}" y2="${C}" class="axis"/><line x1="${C}" y1="${C - R * 2.3}" x2="${C}" y2="${C + R * 2.3}" class="axis"/>
+          ${dots}
+          <circle cx="${(C + lim(mf) * R).toFixed(1)}" cy="${C}" r="7" class="mean"/>
+          <path d="M${C + R * 2.05} 14 h22 m-7 -6 l7 6 l-7 6" class="arrow"/><text x="${C + R * 2.05 - 4}" y="18" class="lbl" text-anchor="end">${t('dirección del salto')}</text>
+        </svg>
+        <div class="legend"><span><i style="background:var(--great)"></i>300</span><span><i style="background:var(--ok)"></i>100</span><span><i style="background:var(--meh)"></i>50</span><span><i style="background:var(--miss)"></i>${t('miss')}</span><span><i style="background:none;border:2px solid var(--pink)"></i>${t('promedio')}</span></div>
+        <p>${msg} ${t('De costado: {s}%.', { s: Math.round(ms * 100) })}</p>`;
+    } else aim = `<p class="muted">${t('Este mapa casi no tiene saltos.')}</p>`;
+
+    const errs = A.objects.map((o) => o.err).filter((e) => e != null);
+    const w = A.timing.windows ?? {};
+    // ancho del gráfico: lo que ocupan tus golpes (sin los 2% más lejos), con un poco de aire
+    const abs = errs.map(Math.abs).sort((a, b) => a - b), W = Math.max(25, Math.min(w.w50 ?? 150, Math.round((abs[Math.floor(abs.length * 0.98)] ?? 60) * 1.25)));
+    let rhythm;
+    if (errs.length >= 20) {
+      const B = 25, bins = Array(B).fill(0);
+      for (const e of errs) bins[Math.max(0, Math.min(B - 1, Math.floor(((e + W) / (2 * W)) * B)))]++;
+      const mx = Math.max(...bins), X = (ms) => 10 + ((ms + W) / (2 * W)) * 240, me = A.timing.meanError;
+      const band = w.w300 ? `<rect x="${X(-w.w300)}" y="6" width="${X(w.w300) - X(-w.w300)}" height="84" class="band"/>` : '';
+      const bars = bins.map((n, i) => `<rect x="${(10 + (i * 240) / B + 1).toFixed(1)}" y="${(90 - (n / mx) * 80).toFixed(1)}" width="${(240 / B - 2).toFixed(1)}" height="${((n / mx) * 80).toFixed(1)}" rx="2" class="bar"/>`).join('');
+      const kinds = Object.entries(A.timing.byKind ?? {}).filter(([, g]) => g.n >= 15)
+        .map(([k, g]) => [t(k), g]).map(([k, g]) => `<span class="chip ${Math.abs(g.mean) < 3 ? '' : g.mean < 0 ? 'early' : 'late'}">${esc(k.charAt(0).toUpperCase() + k.slice(1))}: ${Math.abs(g.mean) < 3 ? t('a tiempo') : t(g.mean < 0 ? '{ms} ms temprano' : '{ms} ms tarde', { ms: Math.abs(g.mean).toFixed(0) })}</span>`).join('');
+      rhythm = `<svg class="ar-hist" viewBox="0 0 260 112" role="img" aria-label="${esc(t('Tus golpes: temprano a la izquierda, tarde a la derecha'))}">
+          ${band}${bars}<line x1="${X(0)}" y1="4" x2="${X(0)}" y2="92" class="zero"/><line x1="${X(Math.max(-W, Math.min(W, me)))}" y1="4" x2="${X(Math.max(-W, Math.min(W, me)))}" y2="92" class="meanl"/>
+          <text x="10" y="108" class="lbl">${t('temprano')}</text><text x="250" y="108" class="lbl" text-anchor="end">${t('tarde')}</text>
+        </svg>
+        <p>${Math.abs(me) < 2 ? t('En promedio tocás a tiempo.') : t(me < 0 ? 'En promedio tocás {ms} ms temprano.' : 'En promedio tocás {ms} ms tarde.', { ms: Math.abs(me).toFixed(1) })} UR ${f1(A.timing.unstableRate)}.</p>
+        ${kinds ? `<div class="ar-chips">${kinds}</div>` : ''}`;
+    } else rhythm = `<p class="muted">${t('Pocos golpes para medir el ritmo.')}</p>`;
+
+    const tp = A.tapping ?? {}, sh = A.timing.streamHalves ?? [];
+    let streams;
+    if ((tp.streamNotes ?? 0) >= 30) {
+      const d = sh[0]?.n >= 15 && sh[1]?.n >= 15 ? sh[1].mean - sh[0].mean : null;
+      const speed = d == null ? ['—', t('streams muy cortos para medirlo')]
+        : d <= -5 ? [t('Te acelerás'), t('al final del stream tocás {ms} ms antes', { ms: Math.abs(d).toFixed(0) })]
+        : d >= 5 ? [t('Te frenás'), t('al final del stream tocás {ms} ms después', { ms: d.toFixed(0) })]
+        : [t('Parejo'), t('mantenés la velocidad de principio a fin')];
+      const ex = Math.round((tp.extra ?? 0) * 100);
+      streams = `<div class="tiles ar-tiles">
+          <div class="tile${d != null && Math.abs(d) >= 5 ? ' warn' : ''}"><div class="k">${t('Velocidad')}</div><div class="v">${speed[0]}</div><div class="s">${speed[1]}</div></div>
+          <div class="tile${ex >= 10 ? ' warn' : ''}"><div class="k">${t('Golpes de más')}</div><div class="v">${tp.extraPresses ?? 0}</div><div class="s">${t('{p}% de las notas de stream (overtap)', { p: ex })}</div></div>
+          <div class="tile${(tp.noTap ?? 0) >= 3 ? ' warn' : ''}"><div class="k">${t('Notas sin tocar')}</div><div class="v">${tp.noTap ?? 0}</div><div class="s">${t('en los streams (undertap)')}</div></div>
+        </div>`;
+    } else streams = `<p class="muted">${t('Este mapa casi no tiene streams.')}</p>`;
+
+    return `<section>
+      <h2>${t('Aim y ritmo')} <small>${t('cómo apuntás y cómo tocás, aunque no llegue a ser un problema')}</small></h2>
+      <div class="ar-grid">
+        <div class="panel"><h3>${t('Dónde golpeás en los saltos')}</h3>${aim}</div>
+        <div class="panel"><h3>${t('Temprano o tarde')}</h3>${rhythm}</div>
+        <div class="panel"><h3>${t('En los streams')}</h3>${streams}</div>
+      </div>
+    </section>`;
+  }
+
+  // "Qué te falló", comparado con vos: lo que te marca en casi todos tus replays ("lo de siempre") va aparte y cerrado,
+  // así arriba queda lo que esta partida tuvo distinto. Sin suficientes replays tuyos se muestra todo como antes.
+  const USUAL_MIN = 8, USUAL_N = 15, USUAL_FREQ = 0.6;
+  function findingsHtml(A, rep) {
+    const k = rep ? histKey(rep) : null;
+    const mine = rep ? histLoad().filter((e) => e.p?.toLowerCase() === rep.player?.toLowerCase() && e.k !== k).slice(-USUAL_N) : [];
+    const freq = (id) => mine.filter((e) => (e.fw ?? e.w ?? []).includes(id)).length;
+    const usual = mine.length >= USUAL_MIN ? A.findings.filter((f) => freq(f.id) / mine.length >= USUAL_FREQ) : [];
+    const fresh = A.findings.filter((f) => !usual.includes(f));
+    const head = `<h2>${t('Qué te falló')} <small>${!A.findings.length ? t('nada fuera de lo normal')
+      : usual.length ? t('{n} cosas de esta partida · {m} de siempre', { n: fresh.length, m: usual.length }) : t('{n} cosas para trabajar', { n: A.findings.length })}</small></h2>`;
+    if (!A.findings.length) return head + `<div class="empty">${t('¡Nada fuera de lo normal en este replay! 🎉')}</div>`;
+    return head + (fresh.length ? `<div class="findings">${fresh.map(findingCard).join('')}</div>`
+      : `<div class="empty">${t('Nada distinto de lo de siempre en esta partida.')}</div>`)
+      + (usual.length ? `<details class="usual"><summary>${t('Lo de siempre ({n})', { n: usual.length })} <small>${t('te pasa en casi todos tus últimos {m} replays: es lo que más conviene practicar, no algo de esta partida', { m: mine.length })}</small></summary>
+        <div class="findings">${usual.map((f) => findingCard(f).replace('<div class="sev">', `<div class="sev">${t('{a} de {b} replays', { a: freq(f.id), b: mine.length })} · `)).join('')}</div></details>` : '');
+  }
+
   function renderAnalysis(D) {
     const A = D.analysis, sc = A.score;
     const [artist, ...rest] = A.map.title.split(' - ');
@@ -757,7 +941,7 @@
             <span class="tag mods">${esc(A.map.mods)}</span>
             <span class="tag client">${esc(A.client.toUpperCase())}</span>
           </div>
-          ${A.map.beatmapId ? `<button class="btn simbtn" data-similar-id="${A.map.beatmapId}">${t('🔍 Mapas parecidos')}</button>` : ''}
+          ${A.map.beatmapId ? `<button class="btn simbtn" data-similar-id="${A.map.beatmapId}" data-similar-mods="${normMods(A.map.rate > 1 ? 'DT' + (A.map.mods ?? '') : A.map.mods)}">${t('🔍 Mapas parecidos')}</button>` : ''}
         </div>
         <div class="result">
           <div class="grade">${grade(sc.accuracy, sc.misses)}</div>
@@ -842,9 +1026,10 @@
       </div>
     </section>
 
+    ${aimRhythmHtml(A)}
+
     <section>
-      <h2>${t('Qué te falló')} <small>${A.findings.length ? t('{n} cosas para trabajar', { n: A.findings.length }) : t('nada fuera de lo normal')}</small></h2>
-      ${A.findings.length ? `<div class="findings">${A.findings.map(findingCard).join('')}</div>` : `<div class="empty">${t('¡Nada fuera de lo normal en este replay! 🎉')}</div>`}
+      ${findingsHtml(A, D.rep)}
     </section>
 
     ${recSections(D.sections, t('Mapas para practicar'), t('elegidos según lo que te falló, un poco más fáciles que este'))}`;
@@ -1053,11 +1238,137 @@
   let feedback = {};
   try { feedback = JSON.parse(localStorage.getItem(FB_KEY) || '{}') || {}; } catch { feedback = {}; }
   // "Muy difícil" / "muy fácil" corren un poco las estrellas de lo que se recomienda (los últimos 20 cuentan).
-  function starNudge() {
-    const last = Object.values(feedback).filter((f) => f.k !== 'played').sort((a, b) => b.d - a.d).slice(0, 20);
+  // general = true: solo las marcas sin habilidad (las que tienen habilidad ya cuentan en el nivel de esa habilidad).
+  function starNudge(general = false) {
+    const last = Object.values(feedback).filter((f) => f.k !== 'played' && !(general && f.f)).sort((a, b) => b.d - a.d).slice(0, 20);
     const n = last.reduce((s, f) => s + (f.k === 'easy' ? 0.12 : -0.12), 0);
     return Math.max(-0.8, Math.min(0.8, n));
   }
+  // ---------- tu nivel por habilidad (se guarda solo en este dispositivo) ----------
+  // Base: la mediana de estrellas de tu top 20 de osu! (medio punto menos si ese top es viejo), corregida por lo que
+  // jugaste estas semanas. Cada habilidad se corre desde ahí: lo que el análisis te marca seguido baja, y tus marcas
+  // ("muy fácil" / "muy difícil") y tus intentos del plan la mueven. Lo que ponés a mano manda.
+  const SKL_KEY = 'osu-coach-skill-level', OLD_TOP = 180 * 864e5, RECENT = 45 * 864e5;
+  let skl = {};
+  try { skl = JSON.parse(localStorage.getItem(SKL_KEY) || '{}') || {}; } catch { skl = {}; }
+  skl.manual ??= {}; skl.planPast ??= {};
+  const saveSkl = () => { try { localStorage.setItem(SKL_KEY, JSON.stringify(skl)); } catch { /* no pasa nada */ } };
+  const clampN = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const quant = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
+  function baseLevel() {
+    if (skl.base?.stars) return { ...skl.base, from: 'manual' };
+    const nm = myHist().mine.filter((e) => e.st && !/DT|NC/.test(e.mods ?? ''));
+    const recent = nm.filter((e) => e.d >= Date.now() - RECENT).map((e) => e.st);
+    const top = skl.top;
+    if (top?.stars) {
+      let stars = top.stars - (top.old ? 0.5 : 0), from = top.old ? 'top-old' : 'top';
+      // Lo que jugaste estas semanas (lo más difícil que jugás seguido) acerca la base a cómo estás hoy.
+      if (!hasDT(lvMods(top)) && !hasHR(lvMods(top)) && recent.length >= 5) {
+        const r = quant(recent, 0.75);
+        if (Math.abs(r - stars) > 0.3) { stars = (stars + r) / 2; from = 'top-recent'; }
+      }
+      return { stars: Math.round(stars * 100) / 100, bpm: top.bpm || 180, dt: hasDT(lvMods(top)), mods: lvMods(top), from, name: top.name };
+    }
+    const st = nm.slice(-20).map((e) => e.st);
+    if (st.length >= 3) return { stars: median(st) - 0.25, bpm: 180, dt: false, from: 'hist' };
+    let lv = null;
+    try { lv = JSON.parse(localStorage.getItem(LEVEL_KEY) || 'null'); } catch { lv = null; }
+    if (lv?.stars) return { stars: lv.stars, bpm: lv.bpm || 180, dt: hasDT(lvMods(lv)), mods: lvMods(lv), from: 'level' };
+    return null;
+  }
+  // Cuánto te fue en los mapas de esa habilidad de un plan: pasarlos bien sube, fallarlos varias veces baja.
+  function planTr(id, p) {
+    let tr = 0;
+    for (const day of p?.days ?? []) if (day.focus === id) for (const x of day.maps) {
+      const ts = x.r === 'warm' ? [] : p.tries?.[x.md5] ?? [];
+      if (!ts.length) continue;
+      const best = Math.max(...ts.map((y) => y.acc ?? 0));
+      if (best >= 95 && ts.some((y) => (y.mi ?? 99) <= 2)) tr += 0.1;
+      else if (ts.length >= 3 && best < 90) tr -= 0.15;
+    }
+    return tr;
+  }
+  function skillAuto(id) {
+    const parts = {};
+    const last = myHist().mine.slice(-14);
+    if (last.length >= 5) {
+      const n = last.filter((e) => e.w?.includes(id)).length;
+      // El análisis marca bastante (a veces 3 cosas en casi todos los replays): por eso pesa poco, como mucho medio punto.
+      if (n / last.length >= 0.3) parts.weak = (-0.5 * n) / last.length;
+    }
+    const fb = Object.values(feedback).filter((f) => f.f === id && f.k !== 'played').sort((a, b) => b.d - a.d).slice(0, 10);
+    if (fb.length) parts.fb = fb.reduce((s, f) => s + (f.k === 'easy' ? 0.15 : -0.15), 0);
+    const pl = clampN((skl.planPast[id] ?? 0) + planTr(id, plan), -0.6, 0.6);
+    if (pl) parts.plan = pl;
+    return { total: clampN(Object.values(parts).reduce((s, v) => s + v, 0), -1.5, 1), parts };
+  }
+  // Cuántas estrellas sumarle a tu base para una habilidad (con las marcas generales también).
+  const skillOffset = (id, base) => (skl.manual[id] != null ? skl.manual[id] - base : skillAuto(id).total + starNudge(true));
+  const levelFromText = (lv) => {
+    if (!lv) return t('Poné tus estrellas y BPM de siempre (o analizá un replay y se completan solos).');
+    if (lv.from === 'manual') return t('Tu nivel lo pusiste vos en "Tu nivel por habilidad". Cambialo si querés.');
+    if (lv.from === 'top') return t('Tu nivel sale de tu top de osu! ({x}). Cambialo si querés.', { x: lv.name });
+    if (lv.from === 'top-old') return t('Tu nivel sale de tu top de osu! ({x}), medio punto más abajo porque esas jugadas son de hace un tiempo. Cambialo si querés.', { x: lv.name });
+    if (lv.from === 'top-recent') return t('Tu nivel sale de tu top de osu! ({x}) y de lo que jugaste estas semanas. Cambialo si querés.', { x: lv.name });
+    if (lv.from === 'hist') return t('Tu nivel sale de las estrellas de tus replays. Cambialo si querés.');
+    return lv.dt ? t('Tu nivel sale de lo último que analizaste (con DT). Cambialo si querés.') : t('Tu nivel sale de lo último que analizaste. Cambialo si querés.');
+  };
+  // Cuadro "Tu nivel por habilidad" arriba de Mapas: tu nivel grande y, al abrirlo, una tarjeta por habilidad con − / +.
+  let sklOpen = false;
+  const PART = { weak: 'el análisis te lo marca seguido', fb: 'tus marcas', plan: 'tus intentos del plan' };
+  function renderSkillLv() {
+    const box = $('#skillLv');
+    if (!box || !window.CoachLib) return;
+    const lv = baseLevel();
+    if (!lv) {
+      box.innerHTML = `<div class="panel sklv"><div class="sklv-h"><div class="sklv-me"><small>${t('Tu nivel')}</small><b class="sklv-q">?</b></div>
+        <div class="sklv-src">${t('Buscá tu perfil o analizá unos replays y calculo tu nivel para cada habilidad.')}</div><a class="btn pri" href="#/perfil">${t('Tu perfil')}</a></div></div>`;
+      return;
+    }
+    const ids = SKILL_GROUPS.flatMap(([, g]) => g.filter((id) => L.FOCUS[id]));
+    const sk = Object.fromEntries(ids.map((id) => [id, { val: Math.round((lv.stars + skillOffset(id, lv.stars)) * 10) / 10, auto: skillAuto(id), man: skl.manual[id] != null }]));
+    const low = ids.filter((id) => sk[id].val < lv.stars - 0.05).sort((x, y) => sk[x].val - sk[y].val).slice(0, 3);
+    const stepBtns = (id, inner) => `<div class="sk-mid"><button type="button" class="sk-step" data-sklv-step="${id}|-0.1" aria-label="${t('Bajar')}">−</button>${inner}<button type="button" class="sk-step" data-sklv-step="${id}|0.1" aria-label="${t('Subir')}">+</button></div>`;
+    const tile = (id) => {
+      const { val, auto, man } = sk[id], d = val - lv.stars;
+      const sgn = (v) => `<i class="${v > 0 ? 'p' : 'n'}">${v > 0 ? '+' : '−'}${f1(Math.abs(v))}</i>`;
+      const why = man ? (Math.abs(d) >= 0.05 ? sgn(d) + ' ' : '') + esc(t('lo pusiste vos'))
+        : Object.entries(auto.parts).map(([k, v]) => `${sgn(v)} ${esc(t(PART[k]))}`).join(' · ') || esc(t('igual que tu nivel'));
+      return `<div class="sk-tile${man ? ' man' : ''}${d < -0.05 ? ' down' : d > 0.05 ? ' up' : ''}">
+        <div class="sk-top"><b>${esc(focusName(id))}</b>${man ? `<button type="button" class="sk-reset" data-sklv-auto="${id}" title="${t('Volver a automático')}">↺</button>` : ''}</div>
+        ${stepBtns(id, starBadge(val))}
+        <div class="sk-why">${why}</div>
+      </div>`;
+    };
+    box.innerHTML = `<div class="panel sklv${sklOpen ? ' open' : ''}">
+      <div class="sklv-h">
+        <div class="sklv-me"><small>${t('Tu nivel')}${lvMods(lv) ? ' · ' + lvMods(lv) : ''}</small>${starBadge(Math.round(lv.stars * 10) / 10)}</div>
+        <div class="sklv-src">${esc(levelFromText(lv))}
+          ${low.length ? `<div class="sklv-low">${t('Te cuesta más:')} ${low.map((id) => `<span>${esc(focusName(id))} <b style="color:${starColor(sk[id].val)}">★${f1(sk[id].val)}</b></span>`).join('')}</div>` : ''}</div>
+        <button type="button" class="btn" id="sklvToggle" aria-expanded="${sklOpen}">${sklOpen ? t('Cerrar') : t('Ajustar por habilidad')} <span class="chev">▾</span></button>
+      </div>
+      ${sklOpen ? `<div class="sklv-body">
+        <div class="sk-base${skl.base ? ' man' : ''}"><div><b>${t('Nivel general')}</b><small>${t('el punto de partida de todas')}</small></div>
+          ${stepBtns('base', starBadge(Math.round(lv.stars * 10) / 10))}${skl.base ? `<button type="button" class="sk-reset" data-sklv-auto="base" title="${t('Volver a automático')}">↺</button>` : ''}</div>
+        ${SKILL_GROUPS.map(([g, gi]) => { const ok = gi.filter((id) => L.FOCUS[id]); return ok.length ? `<div class="sk-g">${t(g)}</div><div class="sk-grid">${ok.map(tile).join('')}</div>` : ''; }).join('')}
+        <p class="sk-foot">${t('Las estrellas de cada habilidad se usan en "Por habilidad" y en el Plan de práctica. Con − y + la fijás a mano; ↺ la vuelve a automático.')}</p>
+      </div>` : ''}
+    </div>`;
+    $('#sklvToggle').onclick = () => { sklOpen = !sklOpen; renderSkillLv(); };
+    box.onclick = (e) => {
+      const st = e.target.closest('[data-sklv-step]'), au = e.target.closest('[data-sklv-auto]');
+      if (st) {
+        const [id, step] = st.dataset.sklvStep.split('|');
+        const cur = id === 'base' ? lv.stars : sk[id].val, v = Math.round(clampN(cur + Number(step), 0.5, 12) * 10) / 10;
+        if (id === 'base') skl.base = { stars: v, bpm: lv.bpm, dt: lv.dt, mods: lvMods(lv) }; else skl.manual[id] = v;
+      } else if (au) {
+        if (au.dataset.sklvAuto === 'base') delete skl.base; else delete skl.manual[au.dataset.sklvAuto];
+      } else return;
+      saveSkl(); sklChanged();
+    };
+  }
+  function sklChanged() { renderSkillLv(); fillLevel(); }
+
   const recBlocks = []; // cada lista de recomendaciones en pantalla: { db, level, exclude, sections }
   // Igual que L.recommend, pero sacando los mapas que ya marcaste y con las estrellas corridas por tu feedback.
   // ---------- mapas con DT ----------
@@ -1071,26 +1382,78 @@
     ar: r2(msAr(arMs(m.ar) / 1.5)), od: r2((80 - (80 - 6 * m.od) / 1.5) / 6),
     style: { ...m.style, density: m.style.density * 1.5 },
   });
-  // Base de mapas "con DT" (se arma una sola vez, la primera vez que hace falta).
-  function poolFor(db, dt) {
-    if (!dt) return { recDb: db.recDb, pct: db.pct };
-    if (!db.dt) { const recDb = db.recDb.filter((m) => m.pp?.dt?.stars).map(dtMap); db.dt = { recDb, pct: bandPct(recDb) }; }
-    return db.dt;
+  // HR: la base trae sus estrellas y su pp SS; CS ×1.3 y AR, OD y HP ×1.4 (hasta 10). El BPM no cambia.
+  const hrMap = (m) => ({
+    ...m, nm: m, hr: true, stars: m.pp.hr.stars,
+    cs: r2(Math.min(10, m.cs * 1.3)), ar: r2(Math.min(10, m.ar * 1.4)), od: r2(Math.min(10, m.od * 1.4)), hp: r2(Math.min(10, m.hp * 1.4)),
+  });
+  // Mods para recomendar: '' (sin mods), 'HD', 'HR', 'DT' (también NC), 'HDHR' o 'HDDT'. DT y HR juntos no:
+  // la base no trae las estrellas de esa combinación. Acepta lo viejo (true = DT) y textos como 'HDNC'.
+  const normMods = (x) => {
+    if (x === true) return 'DT';
+    if (!x) return '';
+    const s = String(x).toUpperCase();
+    return (s.includes('HD') ? 'HD' : '') + (/DT|NC/.test(s) ? 'DT' : s.includes('HR') ? 'HR' : '');
+  };
+  const hasDT = (mk) => normMods(mk).includes('DT'), hasHR = (mk) => normMods(mk).includes('HR'), hasHD = (mk) => normMods(mk).includes('HD');
+  const lvMods = (lv) => normMods(lv?.mods ?? lv?.dt);
+  // HD no cambia las estrellas, pero se lee más difícil: se recomienda un poco más fácil.
+  const HD_STARS = -0.3;
+  const modStars = (mk) => (hasHD(mk) ? HD_STARS : 0);
+  const hrShare = () => { const db = state.db; if (!db?.recDb.length) return 1; return (db.hrShare ??= db.recDb.filter((m) => m.pp?.hr?.stars).length / db.recDb.length); };
+  const modTag = (m) => [m.hd && 'HD', m.dt && 'DT', m.hr && 'HR'].filter(Boolean).join('');
+  const ppKeyOf = (m) => (m.dt ? 'dt' : m.hr ? 'hr' : 'nm');
+  // Un mapa de la base, como queda con esos mods (null si la base no trae sus estrellas con ese mod).
+  function mapFor(m, mods) {
+    const mk = normMods(mods);
+    const b = hasDT(mk) ? (m.pp?.dt?.stars ? dtMap(m) : null) : hasHR(mk) ? (m.pp?.hr?.stars ? hrMap(m) : null) : m;
+    return b && hasHD(mk) ? { ...b, nm: b.nm ?? m, hd: true } : b;
   }
+  // Base de mapas con esos mods (se arma una sola vez, la primera vez que hace falta). HD no cambia los mapas:
+  // usa la misma base y la etiqueta se pone al mostrar la tarjeta (withHD). Los percentiles son los de sin mods
+  // (DT y HR no cambian el orden de los mapas en cada rasgo), así no hay que recalcularlos: tardaba segundos.
+  function poolFor(db, mods) {
+    const mk = normMods(mods).replace('HD', '');
+    if (!mk) return { recDb: db.recDb, pct: db.pct };
+    db.pools ??= {};
+    db.pools[mk] ??= { recDb: db.recDb.map((m) => mapFor(m, mk)).filter(Boolean), pct: db.pct };
+    return db.pools[mk];
+  }
+  const withHD = (m, mods) => (hasHD(mods) && !m.hd ? { ...m, nm: m.nm ?? m, hd: true } : m);
 
   // saveLevel: recordar este nivel para prellenar "Quiero practicar:" (no cuando lo escribiste ahí mismo).
   // dt: recomendar mapas para jugar con DT (level tiene que ser tu nivel con DT: estrellas y BPM con DT).
-  function recs(db, weak, level, exclude, saveLevel = true, filter = null, dt = false) {
-    if (saveLevel) try { localStorage.setItem(LEVEL_KEY, JSON.stringify({ stars: level.stars, bpm: level.bpm, dt })); } catch { /* no pasa nada */ }
+  // personal: cada habilidad con su propio nivel (Por habilidad y el plan). Si no, todas con el mismo.
+  // mods: '' / 'DT' / 'HR' / 'HD' / 'HDHR' / 'HDDT' (true = DT, como antes): level tiene que ser tu nivel con esos mods.
+  function recs(db, weak, level, exclude, saveLevel = true, filter = null, mods = '', personal = false) {
+    const mk = normMods(mods);
+    if (saveLevel) try { localStorage.setItem(LEVEL_KEY, JSON.stringify({ stars: level.stars, bpm: level.bpm, dt: hasDT(mk), mods: mk })); } catch { /* no pasa nada */ }
+    level = { ...level, stars: level.stars + modStars(mk) };
     const ex = new Set([...exclude, ...Object.keys(feedback)]);
-    const pool = poolFor(db, dt);
-    const sections = L.recommend(pool.recDb, weak, { ...level, stars: level.stars + starNudge() }, { perFocus: 4, exclude: ex, owned: db.owned, pct: pool.pct, filter, tagNames: db.tagNames });
-    const block = { db, level, exclude, sections, filter, dt }, nudge = starNudge();
-    for (const s of sections) { s.block = block; s.nudge = nudge; }
+    const pool = poolFor(db, mk);
+    const opts = { perFocus: 4, exclude: ex, owned: db.owned, pct: pool.pct, filter, tagNames: db.tagNames };
+    let sections;
+    if (personal) {
+      const sets = new Set();
+      sections = weak.flatMap((w) => {
+        const off = skillOffset(w.id, level.stars);
+        const [s] = L.recommend(pool.recDb, [w], { ...level, stars: level.stars + off }, { ...opts, maxFocus: 1, excludeSets: sets });
+        if (!s) return [];
+        for (const x of s.maps) sets.add(x.map.setId ?? x.map.md5);
+        s.nudge = off;
+        return [s];
+      });
+    } else {
+      sections = L.recommend(pool.recDb, weak, { ...level, stars: level.stars + starNudge() }, opts);
+      for (const s of sections) s.nudge = starNudge();
+    }
+    const block = { db, level, exclude, sections, filter, mods: mk, personal };
+    for (const s of sections) s.block = block;
     return sections;
   }
-  const targetText = (s) => t('apuntá a ★{s} · ~{b} BPM', { s: f1(s.target.stars), b: Math.round(s.target.bpm) }) + (s.block?.dt ? t(' · con DT') : '') + (s.weakness.count > 1 ? t(' · te pasó en {n} replays', { n: s.weakness.count }) : '');
-  const recCard = (x) => mapCard({ ...x.map, owned: x.owned }, { score: x.fit * 100, fb: true, ppKey: x.map.dt ? 'dt' : 'nm', voted: x.voted });
+  const nudgeFor = (s) => (s.block?.personal ? skillOffset(s.weakness.id, s.block.level.stars) : starNudge());
+  const targetText = (s) => t('apuntá a ★{s} · ~{b} BPM', { s: f1(s.target.stars), b: Math.round(s.target.bpm) }) + (s.block?.mods ? t(' · con {m}', { m: s.block.mods }) : '') + (s.weakness.count > 1 ? t(' · te pasó en {n} replays', { n: s.weakness.count }) : '');
+  const recCard = (x, mods) => mapCard({ ...withHD(x.map, mods), owned: x.owned }, { score: x.fit * 100, fb: true, ppKey: ppKeyOf(x.map), voted: x.voted });
 
   function recSections(sections, title, sub, emptyMsg = t('Todavía no hay mapas que encajen (la base sigue descargándose).')) {
     if (!sections.length) return '';
@@ -1100,7 +1463,7 @@
         <div class="focus" data-rec="${bi}:${si}">
           <div class="focus-h"><h3>${esc(t(s.label))}</h3><span class="target">${targetText(s)}</span>
             ${s.maps.length ? `<button class="btn" style="margin-left:auto;padding:5px 10px;font-size:13px" data-packall>${t('+ agregar todos al pack')}</button>` : ''}</div>
-          ${s.maps.length ? `<div class="maps">${s.maps.map(recCard).join('')}</div>
+          ${s.maps.length ? `<div class="maps">${s.maps.map((x) => recCard(x, s.block?.mods)).join('')}</div>
             <div class="more"><button class="btn" data-more>${t('Mostrar más')}</button></div>` : `<div class="empty">${emptyMsg}</div>`}
         </div>`).join('')}
     </section>`;
@@ -1111,11 +1474,11 @@
     const block = recBlocks[bi], s = block.sections[si];
     const shown = $$('.focus', focusEl.closest('section')).flatMap((f) => $$('.map[data-md5]', f).map((c) => cardMaps.get(c.dataset.md5)).filter(Boolean));
     const ex = new Set([...block.exclude, ...Object.keys(feedback), ...shown.map((m) => m.md5)]);
-    const level = { ...block.level, stars: block.level.stars + starNudge() };
-    const pool = poolFor(block.db, block.dt);
+    const level = { ...block.level, stars: block.level.stars + nudgeFor(s) };
+    const pool = poolFor(block.db, block.mods);
     const [r] = L.recommend(pool.recDb, [s.weakness], level, { perFocus: n, maxFocus: 1, exclude: ex, excludeSets: new Set(shown.map((m) => m.setId ?? m.md5)), owned: block.db.owned, pct: pool.pct, filter: block.filter, tagNames: block.db.tagNames });
     const box = $('.maps', focusEl);
-    box.insertAdjacentHTML('beforeend', r.maps.map(recCard).join(''));
+    box.insertAdjacentHTML('beforeend', r.maps.map((x) => recCard(x, block.mods)).join(''));
     if (r.maps.length < n) { const m = $('.more', focusEl); if (m) m.innerHTML = `<span class="muted">${t('No hay más mapas que encajen.')}</span>`; }
     return r.maps.length;
   }
@@ -1178,15 +1541,18 @@
     closeMapPop();
     if (!card?.isConnected) return;
     const focusEl = card.closest('.focus'), m = cardMaps.get(card.dataset.md5);
-    feedback[card.dataset.md5] = { k: b.dataset.fb, s: m?.stars ?? null, d: Date.now() };
+    const recS = focusEl?.dataset.rec ? recBlocks[Number(focusEl.dataset.rec.split(':')[0])]?.sections[Number(focusEl.dataset.rec.split(':')[1])] : null;
+    const fid = recS?.weakness?.id ?? card.closest('[data-pfocus]')?.dataset.pfocus;
+    feedback[card.dataset.md5] = { k: b.dataset.fb, s: m?.stars ?? null, d: Date.now(), ...(fid ? { f: fid } : {}) };
     try { localStorage.setItem(FB_KEY, JSON.stringify(feedback)); } catch { /* sin lugar: igual se saca de la lista */ }
     notify({ played: t('Listo, no te lo vuelvo a recomendar.'), hard: t('Anotado: te voy a recomendar mapas un poco más fáciles.'), easy: t('Anotado: te voy a recomendar mapas un poco más difíciles.') }[b.dataset.fb]);
     card.remove();
+    renderSkillLv();
     if (!focusEl?.dataset.rec) return;
     // Las estrellas objetivo de esa lista cambian con el feedback: se actualizan, y se trae un mapa para reemplazar el que se fue.
-    const section = focusEl.closest('section'), bi = Number(focusEl.dataset.rec.split(':')[0]), nudge = starNudge();
+    const section = focusEl.closest('section'), bi = Number(focusEl.dataset.rec.split(':')[0]);
     for (const f of $$('.focus[data-rec]', section)) {
-      const s = recBlocks[bi].sections[Number(f.dataset.rec.split(':')[1])];
+      const s = recBlocks[bi].sections[Number(f.dataset.rec.split(':')[1])], nudge = nudgeFor(s);
       s.target = { ...s.target, stars: s.target.stars - s.nudge + nudge }; s.nudge = nudge;
       $('.target', f).textContent = targetText(s);
     }
@@ -1570,7 +1936,22 @@
     { key: 'pending', label: 'Pending', has: ['pending', 'wip'] },
   ];
   const DEFAULT_STATUS = ['ranked', 'loved'];
-  const similarState = { refs: [], filters: {}, onlyOwned: false, ready: false, status: new Set(DEFAULT_STATUS), text: '' };
+  // mods: los parecidos se buscan con esos mods (estrellas, AR, OD... con el mod). modsFrom: vinieron de tu jugada.
+  const similarState = { refs: [], filters: {}, onlyOwned: false, ready: false, status: new Set(DEFAULT_STATUS), text: '', mods: '', modsFrom: false, pools: {} };
+  // Al abrir Parecidos desde una jugada o una tarjeta con mods, arranca con esos mods (y el rango de estrellas se recalcula).
+  function setSimMods(mk) {
+    similarState.mods = normMods(mk);
+    similarState.modsFrom = !!similarState.mods;
+    delete similarState.filters.stars;
+  }
+  const simPool = () => {
+    const mk = similarState.mods.replace('HD', ''); // HD no cambia los mapas: la etiqueta se pone en la tarjeta
+    if (!mk) return similarState.pool;
+    return (similarState.pools[mk] ??= similarState.pool.map((m) => mapFor(m, mk)).filter(Boolean));
+  };
+  const simRef = (m) => mapFor(m, similarState.mods) ?? m;
+  // Rango de estrellas automático: el del primer mapa (con los mods elegidos) ±0.6.
+  const autoStars = () => { const m = similarState.refs[0] && simRef(similarState.refs[0]); if (m) similarState.filters.stars = [Math.max(0, Math.round((m.stars - 0.6) * 10) / 10), Math.round((m.stars + 0.6) * 10) / 10]; };
   const statusOk = (m) => !m.status || STATUSES.some((s) => similarState.status.has(s.key) && s.has.includes(m.status));
   // Búsqueda por texto: sin importar tildes ni mayúsculas, en artista, título, dificultad y mapper.
   const fold = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
@@ -1637,25 +2018,30 @@
   $('#kForm').onsubmit = (e) => { e.preventDefault(); skillPending = true; $('#k-result').innerHTML = `<div class="muted" style="font-weight:700;margin:12px 0">${t('Cargando la base de mapas…')}</div>`; };
   let skillTyped = false; // si ya escribiste tu nivel, no se pisa
   // Nivel: el de tus últimos análisis (replay, análisis completo o perfil), si hay.
-  let skillDT = false; // "Sin mods" o "DT"
-  function setSkillDT(on) {
-    skillDT = on;
-    $$('#kMods [data-mod]').forEach((b) => b.classList.toggle('on', (b.dataset.mod === 'dt') === on));
-  }
+  let skillMods = ''; // '' (sin mods), 'HD', 'HR', 'DT', 'HDHR', 'HDDT'
+  // Botones de mods (Por habilidad y Plan): "Sin mods" limpia; HD se suma; HR y DT/NC no van juntos.
+  const toggleMod = (cur, b) => (b === 'nm' ? '' : b === 'hd' ? normMods(hasHD(cur) ? cur.replace('HD', '') : 'HD' + cur)
+    : b === 'hr' ? normMods((hasHD(cur) ? 'HD' : '') + (hasHR(cur) ? '' : 'HR')) : normMods((hasHD(cur) ? 'HD' : '') + (hasDT(cur) ? '' : 'DT')));
+  const showMods = (box, attr, mk) => $$(`[${attr}]`, box).forEach((b) => { const v = b.getAttribute(attr); b.classList.toggle('on', v === 'nm' ? !mk : mk.includes(v === 'dt' ? 'DT' : v.toUpperCase())); });
+  const modHint = (mk) => !mk ? t('Sin mods: poné tus estrellas y BPM de siempre.') : [
+    hasDT(mk) && t('Con DT: poné tus estrellas y BPM con DT (por ejemplo, un mapa de 180 BPM con DT son 270).'),
+    hasHR(mk) && t('Con HR: las estrellas ya incluyen el mod (CS, AR y OD más altos), así que poné tu nivel de siempre.'),
+    // La base va sumando las estrellas con HR de a poco (las bases viejas no las tenían): mientras, hay menos mapas.
+    hasHR(mk) && hrShare() < 0.9 && t('Todavía estoy sumando las estrellas con HR de cada mapa ({p}% listo): por unos días vas a ver menos mapas con HR.', { p: Math.round(hrShare() * 100) }),
+    hasHD(mk) && t('Con HD: las estrellas no cambian, pero se lee más difícil: te recomiendo mapas un poco más fáciles.'),
+  ].filter(Boolean).join(' ');
+  function setSkillMods(mk) { skillMods = normMods(mk); showMods($('#kMods'), 'data-mod', skillMods); }
   $('#kMods').onclick = (e) => {
     const b = e.target.closest('[data-mod]'); if (!b) return;
-    setSkillDT(b.dataset.mod === 'dt');
-    $('#kHint').textContent = skillDT ? t('Con DT: poné tus estrellas y BPM con DT (por ejemplo, un mapa de 180 BPM con DT son 270).') : t('Sin mods: poné tus estrellas y BPM de siempre.');
+    setSkillMods(toggleMod(skillMods, b.dataset.mod));
+    $('#kHint').textContent = modHint(skillMods);
     skillRerun();
   };
   function fillLevel() {
     if (skillTyped) return;
-    let lv = null;
-    try { lv = JSON.parse(localStorage.getItem(LEVEL_KEY) || 'null'); } catch { lv = null; }
-    if (lv?.stars) { $('#kStars').value = f1(lv.stars); $('#kBpm').value = Math.round(lv.bpm); setSkillDT(!!lv.dt); }
-    $('#kHint').textContent = lv?.stars
-      ? (lv.dt ? t('Tu nivel sale de lo último que analizaste (con DT). Cambialo si querés.') : t('Tu nivel sale de lo último que analizaste. Cambialo si querés.'))
-      : t('Poné tus estrellas y BPM de siempre (o analizá un replay y se completan solos).');
+    const lv = baseLevel();
+    if (lv?.stars) { $('#kStars').value = f1(lv.stars); $('#kBpm').value = Math.round(lv.bpm); setSkillMods(lvMods(lv)); }
+    $('#kHint').textContent = levelFromText(lv) + (lv ? ' ' + t('Cada habilidad se corre desde ahí (mirá "Tu nivel" arriba).') : '');
   }
   // Filtros opcionales de "Por habilidad": AR, OD, CS, duración y año (ej. AR bajo + 2008-2014 = mapas viejos) (los mismos botones que en Parecidos).
   const skillFilters = {};
@@ -1704,7 +2090,7 @@
       const level = { stars: Number(stars.value) || 4.5, bpm: Number(bpm.value) || 180 };
       const weak = [{ id: sel.value, weight: 1, count: 1, findings: [] }];
       const filtered = Object.keys(skillFilters).length > 0;
-      $('#k-result').innerHTML = (!skillDT && level.stars < LOW ? startHint() : '') + recSections(recs(db, weak, level, [], false, filtered ? skillFilterOk : null, skillDT), t('Para practicar'), t('un poco más fácil que tu nivel: así se entrena mejor'),
+      $('#k-result').innerHTML = (!skillMods && level.stars < LOW ? startHint() : '') + recSections(recs(db, weak, level, [], false, filtered ? skillFilterOk : null, skillMods, true), t('Para practicar'), t('un poco más fácil que tu nivel: así se entrena mejor'),
         filtered ? t('Ningún mapa cumple esos filtros. Probá abrir un poco los rangos.') : undefined);
     };
     if (skillPending) $('#kForm').requestSubmit(); // lo tocaste mientras cargaba: se busca ahora
@@ -1768,13 +2154,8 @@
     return '';
   }
   // Tu nivel: el de lo último que analizaste; si no, el de tus replays (estrellas); si no, uno estándar.
-  function planLevel(mine) {
-    let lv = null;
-    try { lv = JSON.parse(localStorage.getItem(LEVEL_KEY) || 'null'); } catch { lv = null; }
-    if (lv?.stars) return { stars: lv.stars, bpm: lv.bpm || 180, dt: !!lv.dt, from: 'level' };
-    const st = mine.slice(-20).filter((e) => !/DT|NC/.test(e.mods ?? '') && e.st).map((e) => e.st).sort((a, b) => a - b);
-    if (st.length >= 3) return { stars: st[st.length >> 1] - 0.25, bpm: 180, dt: false, from: 'hist' };
-    return { stars: 4.5, bpm: 180, dt: false, from: null };
+  function planLevel() {
+    return baseLevel() ?? { stars: 4.5, bpm: 180, dt: false, from: null };
   }
 
   // ---------- franja "Nuevos para vos esta semana" (arriba de Mapas, en los 4 sub-modos) ----------
@@ -1782,20 +2163,19 @@
   // Primero los que entrenan lo que te falta (como el Plan); sin nivel guardado, los más jugados de la semana.
   const NW_KEY = 'osu-coach-newweek-closed', NW_DAYS = 7, NW_N = 6;
   function newWeekPicks(db) {
-    let lv = null;
-    try { lv = JSON.parse(localStorage.getItem(LEVEL_KEY) || 'null'); } catch { lv = null; }
+    const lv = baseLevel();
     const since = Date.now() - NW_DAYS * 864e5;
     const fresh = (m) => !!m.rankedDate && Date.parse(m.rankedDate) >= since && STABLE.has(m.status) && !feedback[m.md5];
     const byPlays = (a, b) => (b.playcount ?? 0) - (a.playcount ?? 0);
     const oneSet = (list) => { const seen = new Set(), out = []; for (const x of list) { const k = x.m.setId ?? x.m.md5; if (seen.has(k)) continue; seen.add(k); out.push(x); if (out.length >= NW_N) break; } return out; };
     const top = () => oneSet(db.recDb.filter(fresh).sort(byPlays).map((m) => ({ m })));
     if (!lv?.stars) return { mode: 'top', maps: top() };
-    const pool = poolFor(db, !!lv.dt), st = lv.stars + starNudge();
+    const pool = poolFor(db, lvMods(lv)), st = lv.stars + modStars(lvMods(lv)) + starNudge();
     const cand = pool.recDb.filter((m) => fresh(m) && m.stars >= st - 0.7 && m.stars <= st + 0.5);
     if (!cand.length) return { mode: 'none', level: lv, maps: top() };
     // Lo que te falta según Tu progreso: cuánto entrena cada mapa esas cosas (percentil de sus rasgos).
     const foci = suggestFoci(myHist().mine).map((f) => f.id).filter((id) => L.FOCUS[id]?.traits);
-    const fitOf = (m, id) => { const tw = Object.entries(L.FOCUS[id].traits), p = pool.pct.get(m); if (!p) return 0; return tw.reduce((s, [k, v]) => s + v * (p[k] ?? 0), 0) / tw.reduce((s, [, v]) => s + v, 0); };
+    const fitOf = (m, id) => { const tw = Object.entries(L.FOCUS[id].traits), p = pool.pct.get(m) ?? pool.pct.get(m.nm); if (!p) return 0; return tw.reduce((s, [k, v]) => s + v * (p[k] ?? 0), 0) / tw.reduce((s, [, v]) => s + v, 0); };
     const scored = cand.map((m) => {
       const pop = Math.min(1, Math.log10(1 + (m.playcount ?? 0)) / 5), near = Math.exp(-(((m.stars - st) / 0.5) ** 2));
       let best = null, fit = 0;
@@ -1812,7 +2192,7 @@
       <div class="nwi">
         <a class="t" ${id ? `href="https://osu.ppy.sh/b/${id}" target="_blank" rel="noopener"` : ''} title="${esc(m.artist)} - ${esc(m.title)} [${esc(m.version)}]">${esc(m.title)}</a>
         <div class="v">[${esc(m.version)}]</div>
-        <div class="b">${m.dt ? '<span class="tag mods">DT</span>' : ''}${starBadge(m.stars)}<span class="bpm">${Math.round(m.bpm)} BPM</span>${statusTag(m)}</div>
+        <div class="b">${modTag(m) ? `<span class="tag mods">${modTag(m)}</span>` : ''}${starBadge(m.stars)}<span class="bpm">${Math.round(m.bpm)} BPM</span>${statusTag(m)}</div>
         ${why ? `<div class="why">${t('entrena: {x}', { x: esc(focusName(why)) })}</div>` : ''}
         <div class="acts">${set ? `<a href="${mirror(set)}" title="${t('Descarga desde osu.direct (sin iniciar sesión)')}">⬇ .osz</a>` : ''}${set && m.md5 ? `<button data-pack="${m.md5}">${packHas(m) ? t('✓ en el pack') : t('+ pack')}</button>` : ''}</div>
       </div>
@@ -1826,12 +2206,12 @@
     const r = newWeekPicks(db);
     if (!r.maps.length) { box.innerHTML = ''; return; }
     const closed = localStorage.getItem(NW_KEY) === '1';
-    const sub = r.mode === 'level' ? t('ranked o loved en los últimos 7 días · de tu nivel (★{s}{dt})', { s: f1(r.level.stars), dt: r.level.dt ? t(' con DT') : '' }) + (r.foci ? t(' · primero lo que te falta') : '')
+    const sub = r.mode === 'level' ? t('ranked o loved en los últimos 7 días · de tu nivel (★{s}{dt})', { s: f1(r.level.stars), dt: lvMods(r.level) ? t(' con {m}', { m: lvMods(r.level) }) : '' }) + (r.foci ? t(' · primero lo que te falta') : '')
       : r.mode === 'none' ? t('esta semana no salió nada de tu nivel (★{s}): estos son los más jugados', { s: f1(r.level.stars) })
       : t('los más jugados de la semana · analizá un replay y te muestro los de tu nivel');
     box.innerHTML = `<div class="newweek${closed ? ' closed' : ''}">
       <button class="nwh" id="nwToggle" aria-expanded="${!closed}"><span class="nwtit">✦ ${r.mode === 'level' ? t('Nuevos para vos esta semana') : t('Nuevos esta semana')}</span><small>${sub}</small><span class="nwarr">▾</span></button>
-      <div class="nwrow">${r.maps.map(nwCard).join('')}</div>
+      <div class="nwrow">${r.maps.map((x) => nwCard({ ...x, m: r.mode === 'level' ? withHD(x.m, lvMods(r.level)) : x.m })).join('')}</div>
     </div>`;
     $('#nwToggle').onclick = () => {
       const el = box.firstElementChild, c = el.classList.toggle('closed');
@@ -1842,12 +2222,16 @@
 
   // size: mapas por sesión (4 a 6): uno para calentar, el desafío, y el resto del foco del día.
   function buildPlan(db, foci, why, level, size = 4) {
-    const pool = poolFor(db, level.dt), nudge = starNudge();
+    const mk = lvMods(level);
+    const pool = poolFor(db, mk);
+    // El plan anterior deja lo que aprendió de tus intentos en cada habilidad.
+    if (plan) { for (const id of new Set(plan.foci ?? [])) skl.planPast[id] = clampN((skl.planPast[id] ?? 0) + planTr(id, plan), -0.6, 0.6); saveSkl(); }
     const ex = new Set(Object.keys(feedback)), sets = new Set(); // nada que marcaste, y ningún set repetido en la semana
     // deltas: estrellas de más o de menos; si con la primera no hay mapas (p. ej. calentar a nivel bajo), prueba la siguiente.
     const pick = (id, deltas, n) => {
+      const off = skillOffset(id, level.stars);
       for (const dStars of deltas) {
-        const [r] = L.recommend(pool.recDb, [{ id, weight: 1, count: 1, findings: [] }], { stars: level.stars + nudge + dStars, bpm: level.bpm },
+        const [r] = L.recommend(pool.recDb, [{ id, weight: 1, count: 1, findings: [] }], { stars: level.stars + modStars(mk) + off + dStars, bpm: level.bpm },
           { perFocus: n, maxFocus: 1, exclude: ex, excludeSets: sets, owned: db.owned, pct: pool.pct, tagNames: db.tagNames });
         if (!r.maps.length) continue;
         for (const x of r.maps) sets.add(x.map.setId ?? x.map.md5);
@@ -1863,7 +2247,7 @@
         ...pick(id, [0.5, 0.3], 1).map((md5) => ({ md5, r: 'push' })),
       ] };
     });
-    return { start: Date.now(), foci, why, level: { stars: level.stars, bpm: level.bpm, dt: level.dt }, size, days, done: {} };
+    return { start: Date.now(), foci, why, level: { stars: level.stars, bpm: level.bpm, dt: hasDT(mk), mods: mk }, size, days, done: {} };
   }
 
   // Cómo cambiaron tus puntajes desde que empezaste el plan: los replays jugados desde ese día contra el mes de antes.
@@ -1917,7 +2301,7 @@
   }
   function tryBoxHtml(p, mine, md5) {
     const tr = triesOf(p, mine, md5), s = trySum(tr);
-    const add = `<button type="button" class="tryadd" data-tryadd="${esc(md5)}">${t('+ anotar intento')}</button>`;
+    const add = `<button type="button" class="tryadd tryan" data-tryan="${esc(md5)}" title="${esc(t('Analiza tu último replay de este mapa (o elegí el .osr) y lo anota como intento'))}">🔍 ${t('analizar')}</button><button type="button" class="tryadd" data-tryadd="${esc(md5)}">${t('+ anotar intento')}</button>`;
     if (!tr.length) return `<div class="tryrow none"><span>${t('Sin intentos todavía: analizá el replay o anotalo')}</span>${add}</div>`;
     const line = (tr.length === 1 ? t('1 intento · {a}%', { a: f1(s.best.acc) })
       : s.best === s.first ? t('{n} intentos · mejor {a}% · último {b}%', { n: tr.length, a: f1(s.best.acc), b: f1(s.last.acc) })
@@ -1953,6 +2337,57 @@
   }
   let planDb = null;
   const inPlan = (md5) => !!plan?.days.some((d) => d.maps.some((x) => x.md5 === md5));
+  // ---------- analizar un replay desde el plan ----------
+  // En la app busca tu último replay de ese mapa en la carpeta de osu!; si no está (o en la web), elegís el .osr.
+  // El análisis queda en tu historial (cuenta como intento) y acá se ve un resumen corto.
+  const planOsr = Object.assign(document.createElement('input'), { type: 'file', accept: '.osr', hidden: true });
+  document.body.appendChild(planOsr);
+  const pickOsr = () => new Promise((res) => {
+    planOsr.value = '';
+    planOsr.onchange = () => res(planOsr.files[0] ?? null);
+    planOsr.oncancel = () => res(null);
+    planOsr.click();
+  });
+  async function planAnalyze(md5) {
+    const out = $(`[data-tryres="${CSS.escape(md5)}"]`);
+    if (!out) return;
+    let bytes = null, name = '';
+    if (state.local) {
+      const { replays = [] } = await fetch(apiUrl('replays?limit=1000')).then((r) => r.json()).catch(() => ({}));
+      const r = replays.find((x) => x.md5 === md5);
+      if (r) { bytes = await (await fetch(apiUrl(`replay/${r.id}`))).arrayBuffer(); name = r.name; }
+    }
+    if (!bytes) {
+      const f = await pickOsr();
+      if (!f) return;
+      bytes = await f.arrayBuffer(); name = f.name;
+    }
+    out.innerHTML = `<div class="tryres-in"><div class="spin"></div>${t('Analizando {x}…', { x: esc(name) })}</div>`;
+    try {
+      const { rep, analysis: A } = await readAndAnalyze(bytes);
+      const open = `<button type="button" class="btn" data-tryopen>${t('Ver todo en Analizar')}</button>`;
+      if (rep.md5 !== md5) {
+        out.innerHTML = `<div class="tryres-in warn">${t('Ese replay es de otro mapa: {x}.', { x: esc(A.map.title) })} ${open}</div>`;
+      } else {
+        histAdd([[rep, A]]);
+        const before = plan && (+new Date(rep.score.info.date) || Date.now()) < dayStart(plan.start);
+        refreshTries(md5); renderSkillLv();
+        const fs = (A.findings ?? []).slice(0, 2);
+        out.innerHTML = `<div class="tryres-in">
+          <div class="tryres-h"><b>${f2(A.score.accuracy * 100)}%</b><span>${A.score.misses}✕</span><span>${A.score.maxCombo}x</span>${A.score.failedAt != null ? `<span class="tryfail">${t('fail')}</span>` : ''}</div>
+          ${fs.length ? `<ul>${fs.map((f) => `<li class="${f.severity}">${esc(tr(f.tr?.title ?? f.title))}</li>`).join('')}</ul>` : `<p>${t('¡Nada fuera de lo normal en este replay! 🎉')}</p>`}
+          ${before ? `<p class="muted">${t('Es de antes de empezar el plan: no cuenta como intento.')}</p>` : ''}
+          ${open}</div>`;
+      }
+      $('[data-tryopen]', out).onclick = () => openReplay(bytes, name);
+    } catch (e) {
+      out.innerHTML = `<div class="tryres-in warn">${t('No pude analizar este replay: {x}', { x: esc(e.message) })}</div>`;
+    }
+  }
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tryan]');
+    if (b) planAnalyze(b.dataset.tryan);
+  });
   function addPlanTry(md5, x) {
     plan.tries ??= {};
     (plan.tries[md5] ??= []).push(x);
@@ -2005,7 +2440,7 @@
     if (!plan || planSetup) return renderPlan(); // cambiaste algo mientras cargaba
     const p = plan, { mine } = myHist();
     planDb = db;
-    const mapOf = (md5) => { const m = db.byMd5.get(md5); return !m ? null : p.level.dt ? (m.pp?.dt?.stars ? dtMap(m) : null) : m; };
+    const mapOf = (md5) => { const m = db.byMd5.get(md5); return m ? mapFor(m, lvMods(p.level)) : null; };
     const total = p.days.reduce((s, d) => s + d.maps.length, 0), done = p.days.reduce((s, d) => s + d.maps.filter((x) => p.done[x.md5]).length, 0);
     const since = planSince(mine, p);
     const ago = Math.floor((Date.now() - p.start) / 864e5);
@@ -2013,7 +2448,7 @@
     box.innerHTML = `<div class="panel plancard">
       <div class="planhead">
         <div><b>${t('Tu semana: {x}', { x: p.foci.map((id) => esc(focusName(id))).join(' · ') })}</b>
-          <div class="muted planmeta">${t('empezaste el {d}', { d: new Date(p.start).toLocaleDateString(window.I18N.lang, { day: 'numeric', month: 'short' }) })} · ★${f1(p.level.stars)} · ${Math.round(p.level.bpm)} BPM${p.level.dt ? t(' · con DT') : ''}</div></div>
+          <div class="muted planmeta">${t('empezaste el {d}', { d: new Date(p.start).toLocaleDateString(window.I18N.lang, { day: 'numeric', month: 'short' }) })} · ★${f1(p.level.stars)} · ${Math.round(p.level.bpm)} BPM${lvMods(p.level) ? t(' · con {m}', { m: lvMods(p.level) }) : ''}</div></div>
         <button class="btn" id="planNew">${t('Armar otro plan')}</button>
       </div>
       <div class="planbar"><i id="planBarFill" style="width:${total ? (100 * done) / total : 0}%"></i></div>
@@ -2030,13 +2465,13 @@
     ${p.days.map((d, i) => {
       const maps = d.maps.map((x) => ({ ...x, m: mapOf(x.md5) })).filter((x) => x.m);
       const dn = maps.filter((x) => p.done[x.md5]).length;
-      return `<div class="focus planday" data-day="${i}">
+      return `<div class="focus planday" data-day="${i}" data-pfocus="${esc(d.focus)}">
         <div class="focus-h"><h3>${t('Sesión {n}', { n: i + 1 })} · ${esc(focusName(d.focus))}</h3><span class="target" data-daycount>${dn === maps.length && maps.length ? '✓ ' : ''}${dn}/${maps.length}</span>
           ${maps.length ? `<button class="btn" style="margin-left:auto;padding:5px 10px;font-size:13px" data-packall>${t('+ agregar la sesión al pack')}</button>` : ''}</div>
         ${maps.length ? `<div class="maps">${maps.map((x) => `<div class="planitem${p.done[x.md5] ? ' done' : ''}">
           <label class="check plancheck"><input type="checkbox" data-plandone="${esc(x.md5)}"${p.done[x.md5] ? ' checked' : ''}> <span class="role role-${x.r}">${t(PLAN_ROLES[x.r])}</span> <span>${t('jugado')}</span></label>
-          ${mapCard({ ...x.m, owned: db.owned.has(x.md5) }, { ppKey: x.m.dt ? 'dt' : 'nm' })}
-          <div class="trybox" data-trybox="${esc(x.md5)}">${tryBoxHtml(p, mine, x.md5)}</div></div>`).join('')}</div>`
+          ${mapCard({ ...x.m, owned: db.owned.has(x.md5) }, { ppKey: ppKeyOf(x.m) })}
+          <div class="trybox" data-trybox="${esc(x.md5)}">${tryBoxHtml(p, mine, x.md5)}</div><div class="tryres" data-tryres="${esc(x.md5)}"></div></div>`).join('')}</div>`
           : `<div class="empty">${t('No encontré mapas para esta sesión a tu nivel. Probá armar otro plan con otro nivel.')}</div>`}
       </div>`;
     }).join('')}`;
@@ -2061,8 +2496,8 @@
   function renderPlanSetup() {
     const box = $('#plan-box'), { mine } = myHist();
     if (!planSetup?.picked) {
-      const sug = suggestFoci(mine), lv = planLevel(mine);
-      planSetup = { picked: sug.map((x) => x.id), why: Object.fromEntries(sug.map((x) => [x.id, x.why])), n: Math.min(30, mine.length), stars: lv.stars, bpm: lv.bpm, dt: lv.dt, from: lv.from, size: plan?.size ?? 4 };
+      const sug = suggestFoci(mine), lv = planLevel();
+      planSetup = { picked: sug.map((x) => x.id), why: Object.fromEntries(sug.map((x) => [x.id, x.why])), n: Math.min(30, mine.length), stars: lv.stars, bpm: lv.bpm, mods: lvMods(lv), from: lv.from, lv, size: plan?.size ?? 4 };
     }
     const S = planSetup;
     const intro = S.n
@@ -2070,6 +2505,7 @@
       : t('Todavía no analizaste replays: elegí hasta 3 cosas para practicar (o analizá unos replays y te las propongo yo).');
     box.innerHTML = `<div class="panel plansetup">
       <p style="margin:0 0 12px;font-weight:700">${intro}</p>
+      ${(() => { const w = modStats(mine).find((x) => x.d <= -1.5); return w && !S.mods ? `<p class="hint" style="margin:0 0 12px">💡 ${t('Con {m} tu precisión es {x}% más baja que sin mods: probá armar el plan con {m}.', { m: w.mk, x: f1(-w.d) })}</p>` : ''; })()}
       ${S.n ? '' : `<p style="margin:0 0 14px"><a class="btn" href="#/analizar">${t('Analizar replay')}</a> <a class="btn" href="#/completo">${t('Análisis completo')}</a></p>`}
       ${S.picked.some((id) => S.why[id]) ? `<ul class="planwhy">${S.picked.filter((id) => S.why[id]).map((id) => `<li><b>${esc(focusName(id))}</b> — ${esc(whyText(S.why[id]))}</li>`).join('')}</ul>` : ''}
       <div class="planskills" id="planSkills">${SKILL_GROUPS.map(([g, ids]) => {
@@ -2080,7 +2516,7 @@
         <span class="lbl">${t('Tu nivel:')}</span>
         <label for="planStars">★</label><input id="planStars" type="number" step="any" min="0" max="12" value="${f1(S.stars)}">
         <label for="planBpm">BPM</label><input id="planBpm" type="number" step="1" min="60" max="400" value="${Math.round(S.bpm)}">
-        <div class="seg" id="planMods" role="group" aria-label="Mods"><button type="button" class="btn${S.dt ? '' : ' on'}" data-pmod="nm">${t('Sin mods')}</button><button type="button" class="btn${S.dt ? ' on' : ''}" data-pmod="dt">DT</button></div>
+        <div class="seg" id="planMods" role="group" aria-label="Mods">${[['nm', t('Sin mods')], ['hd', 'HD'], ['hr', 'HR'], ['dt', 'DT/NC']].map(([v, l]) => `<button type="button" class="btn" data-pmod="${v}">${l}</button>`).join('')}</div>
         <span class="sep"></span>
         <span class="lbl">${t('Mapas por sesión:')}</span>
         <div class="seg" id="planSize" role="group">${[4, 5, 6].map((n) => `<button type="button" class="btn${S.size === n ? ' on' : ''}" data-psize="${n}">${n}</button>`).join('')}</div>
@@ -2088,8 +2524,8 @@
         <button class="btn pri" id="planGo"${S.picked.length ? '' : ' disabled'}>${t('Armar mi plan de la semana')}</button>
         ${plan ? `<button class="btn" id="planBack">${t('Volver a mi plan')}</button>` : ''}
       </div>
-      <div class="hint">${S.from === 'level' ? (S.dt ? t('Tu nivel sale de lo último que analizaste (con DT). Cambialo si querés.') : t('Tu nivel sale de lo último que analizaste. Cambialo si querés.'))
-        : S.from === 'hist' ? t('Tu nivel sale de las estrellas de tus replays. Cambialo si querés.') : t('Poné tus estrellas y BPM de siempre (o analizá un replay y se completan solos).')}</div>
+      <div class="hint" id="planModHint">${S.mods ? esc(modHint(S.mods)) : ''}</div>
+      <div class="hint">${esc(levelFromText(S.from ? S.lv : null))}${S.from ? ' ' + t('Cada habilidad se corre desde ahí según lo que te cuesta (mirá "Tu nivel" arriba).') : ''}</div>
     </div>`;
     const readLevel = () => { S.stars = Number($('#planStars').value) || S.stars; S.bpm = Number($('#planBpm').value) || S.bpm; };
     $('#planSkills').onclick = (e) => {
@@ -2105,11 +2541,13 @@
       S.size = Number(b.dataset.psize);
       $$('#planSize [data-psize]').forEach((x) => x.classList.toggle('on', x === b));
     };
+    showMods($('#planMods'), 'data-pmod', S.mods);
     $('#planMods').onclick = (e) => {
       const b = e.target.closest('[data-pmod]'); if (!b) return;
       readLevel();
-      S.dt = b.dataset.pmod === 'dt';
-      $$('#planMods [data-pmod]').forEach((x) => x.classList.toggle('on', x === b));
+      S.mods = toggleMod(S.mods, b.dataset.pmod);
+      showMods($('#planMods'), 'data-pmod', S.mods);
+      $('#planModHint').textContent = S.mods ? modHint(S.mods) : '';
     };
     if ($('#planBack')) $('#planBack').onclick = () => { planSetup = null; renderPlan(); };
     $('#planGo').onclick = async () => {
@@ -2117,7 +2555,7 @@
       const go = $('#planGo');
       go.disabled = true; go.textContent = t('Cargando la base de mapas…');
       const db = await loadDb();
-      plan = buildPlan(db, S.picked.slice(0, PLAN_MAX), Object.fromEntries(S.picked.filter((id) => S.why[id]).map((id) => [id, S.why[id]])), { stars: S.stars, bpm: S.bpm, dt: S.dt }, S.size);
+      plan = buildPlan(db, S.picked.slice(0, PLAN_MAX), Object.fromEntries(S.picked.filter((id) => S.why[id]).map((id) => [id, S.why[id]])), { stars: S.stars, bpm: S.bpm, mods: S.mods }, S.size);
       savePlan();
       planSetup = null;
       renderPlan();
@@ -2173,7 +2611,7 @@
       // Primera vez: arranca en el escalón de tu nivel, si ya analizaste algo.
       let lv = null;
       try { lv = JSON.parse(localStorage.getItem(LEVEL_KEY) || 'null'); } catch { lv = null; }
-      startSt = { step: lv?.stars && !lv.dt ? stepOf(lv.stars) : 0, passed: {} };
+      startSt = { step: lv?.stars && !lvMods(lv) ? stepOf(lv.stars) : 0, passed: {} };
     }
     const i = Math.min(START_STEPS.length - 1, startSt.step | 0), step = START_STEPS[i];
     const all = startMaps(db, step), shown = all.slice(0, startShown);
@@ -2203,7 +2641,7 @@
       // Tu nivel pasa a ser el de este escalón (si no tenías uno más alto): así Por habilidad y el Plan arrancan de ahí.
       let lv = null;
       try { lv = JSON.parse(localStorage.getItem(LEVEL_KEY) || 'null'); } catch { lv = null; }
-      if (!lv?.stars || (!lv.dt && lv.stars < START_STEPS[i + 1].lo)) {
+      if (!lv?.stars || (!lvMods(lv) && lv.stars < START_STEPS[i + 1].lo)) {
         const bpms = Object.keys(startSt.passed).map((md5) => db.byMd5.get(md5)?.bpm).filter(Boolean);
         try { localStorage.setItem(LEVEL_KEY, JSON.stringify({ stars: START_STEPS[i + 1].lo, bpm: bpms.length ? median(bpms) : 150, dt: false })); } catch { /* no pasa nada */ }
       }
@@ -2223,9 +2661,7 @@
   function addRef(m) {
     if (!m || similarState.refs.some((r) => r.md5 === m.md5)) return renderSimilar();
     similarState.refs.push(m);
-    if (similarState.refs.length === 1 && !similarState.filters.stars) {
-      similarState.filters.stars = [Math.max(0, Math.round((m.stars - 0.6) * 10) / 10), Math.round((m.stars + 0.6) * 10) / 10];
-    }
+    if (similarState.refs.length === 1 && !similarState.filters.stars) autoStars();
     if (similarState.ready) { renderFilters(); renderSimilar(); } else initSimilar();
   }
 
@@ -2241,6 +2677,7 @@
       const v = similarState.filters[f.key];
       return `<div class="fbox"><div class="filter${v ? ' set' : ''}" data-f="${f.key}">${f.label} ${v ? `<b>${f.fmt(v[0])} – ${fmtHi(f, v[1])}</b><span class="x" data-clear="${f.key}">✕</span>` : '—'}</div></div>`;
     }).join('') + `<div class="seg status" id="pStatus" title="${t('Estado del mapa en osu!')}">${STATUSES.map((s) => `<button class="btn st-${s.key}${similarState.status.has(s.key) ? ' on' : ''}" data-st="${s.key}">${s.label}</button>`).join('')}</div>
+      <div class="seg" id="pMods" role="group" aria-label="Mods" title="${t('Buscar los parecidos con mods (estrellas, AR, OD y CS con el mod)')}">${[['nm', t('Sin mods')], ['hd', 'HD'], ['hr', 'HR'], ['dt', 'DT/NC']].map(([v, l]) => `<button type="button" class="btn" data-smod="${v}">${l}</button>`).join('')}</div>
       <label class="check"><input type="checkbox" id="pOwned"${similarState.onlyOwned ? ' checked' : ''}> ${t('Solo los que tengo')}</label>
       <button class="btn" id="pReset" title="${t('Sacar todos los filtros')}">↺</button>`;
     box.onclick = (e) => {
@@ -2250,6 +2687,12 @@
       if (fl && !e.target.closest('.pop')) openPop(fl.parentElement, FILTERS.find((x) => x.key === fl.dataset.f));
     };
     $('#pOwned').onchange = (e) => { similarState.onlyOwned = e.target.checked; renderSimilar(); };
+    showMods($('#pMods'), 'data-smod', similarState.mods);
+    $('#pMods').onclick = (e) => {
+      const b = e.target.closest('[data-smod]'); if (!b) return;
+      similarState.mods = toggleMod(similarState.mods, b.dataset.smod); similarState.modsFrom = false;
+      autoStars(); renderFilters(); renderSimilar();
+    };
     $('#pStatus').onclick = (e) => {
       const b = e.target.closest('[data-st]'); if (!b) return;
       const st = similarState.status, k = b.dataset.st;
@@ -2311,7 +2754,7 @@
       out.innerHTML = `<div class="empty" style="margin-top:10px">${t('Buscá un mapa arriba (o tocá "parecidos" en cualquier tarjeta) para ver mapas con el mismo estilo, o escribí en el filtro de texto para buscar en toda la base.')}</div>`;
       return;
     }
-    let pool = similarState.pool;
+    let pool = simPool();
     const yr = FILTERS.find((f) => f.key === 'year'), fy = similarState.filters.year;
     if (fy) pool = pool.filter((m) => { const y = yr.get(m); return y != null && y >= fy[0] && y <= fy[1]; });
     if (similarState.onlyOwned) pool = pool.filter((m) => m.owned);
@@ -2323,15 +2766,15 @@
       const hits = pool.filter((m) => FILTERS.every((f) => f.key === 'year' || inRange(fget(f, m), filters[f.key])))
         .sort((a, b) => (b.playcount ?? 0) - (a.playcount ?? 0));
       out.innerHTML = hits.length
-        ? `<div class="muted" style="font-weight:700;margin:4px 0 12px">${t('Mostrando {n} de {m} mapas que coinciden', { n: Math.min(40, hits.length), m: hits.length })}</div><div class="maps">${hits.slice(0, 40).map((m) => mapCard(m)).join('')}</div>`
+        ? `<div class="muted" style="font-weight:700;margin:4px 0 12px">${t('Mostrando {n} de {m} mapas que coinciden', { n: Math.min(40, hits.length), m: hits.length })}</div><div class="maps">${hits.slice(0, 40).map((m) => mapCard(withHD(m, similarState.mods), { ppKey: ppKeyOf(m) })).join('')}</div>`
         : `<div class="empty">${t('Ningún mapa coincide con ese texto y esos filtros.')}</div>`;
       return;
     }
-    const res = L.findSimilar(pool, L.averageVector(similarState.refs), {
+    const res = L.findSimilar(pool, L.averageVector(similarState.refs.map(simRef)), {
       filters: { ...filters, exclude: new Set(similarState.refs.map((r) => r.md5)) }, limit: 40, scales: similarState.scales,
     });
     out.innerHTML = res.length
-      ? `<div class="muted" style="font-weight:700;margin:4px 0 12px">${t('{n} mapas · de {m} en la base', { n: res.length, m: pool.length })}</div><div class="maps">${res.map((r) => mapCard(r.map, { score: r.match, label: t('parecido') })).join('')}</div>`
+      ? `<div class="muted" style="font-weight:700;margin:4px 0 12px">${t('{n} mapas · de {m} en la base', { n: res.length, m: pool.length })}${similarState.mods ? ' · ' + (similarState.modsFrom ? t('con {m}, como tu jugada (tocá "Sin mods" para verlos sin mods)', { m: similarState.mods }) : t('con {m}', { m: similarState.mods })) : ''}</div><div class="maps">${res.map((r) => mapCard(withHD(r.map, similarState.mods), { score: r.match, label: t('parecido'), ppKey: ppKeyOf(r.map) })).join('')}</div>`
       : `<div class="empty">${t('Ningún mapa cumple esos filtros. Probá abrir un poco los rangos.')}</div>`;
   }
 
@@ -2578,9 +3021,21 @@
     // Top mayormente con DT: recomendar mapas para jugar con DT, con tu nivel con DT (estrellas con DT de tus top plays con DT).
     const dtTop = top20.filter((s) => rateOf(modsOf(s)) > 1 && s.map.pp?.dt?.stars);
     const useDt = dtShare > 0.5 && dtTop.length >= 3;
-    const recLevel = useDt ? { stars: median(dtTop.map((s) => s.map.pp.dt.stars)), bpm: median(dtTop.map((s) => s.map.bpm * 1.5)) } : level;
-    const sections = recs(db, weak, { stars: recLevel.stars + 0.3, bpm: recLevel.bpm }, scores.map((s) => s.map.md5), true, null, useDt);
+    // Lo mismo con HR (si no es DT), y HD se suma si está en más de la mitad de tu top 20.
+    const hrTop = top20.filter((s) => modsOf(s).includes('HR') && rateOf(modsOf(s)) === 1 && s.map.pp?.hr?.stars);
+    const useHr = !useDt && hrTop.length > top20.length / 2 && hrTop.length >= 3;
+    const useHd = top20.filter((s) => modsOf(s).includes('HD')).length > top20.length / 2;
+    const mainMods = normMods((useHd ? 'HD' : '') + (useDt ? 'DT' : useHr ? 'HR' : ''));
+    const recLevel = useDt ? { stars: median(dtTop.map((s) => s.map.pp.dt.stars)), bpm: median(dtTop.map((s) => s.map.bpm * 1.5)) }
+      : useHr ? { stars: median(hrTop.map((s) => s.map.pp.hr.stars)), bpm: level.bpm } : level;
+    const sections = recs(db, weak, { stars: recLevel.stars + 0.3, bpm: recLevel.bpm }, scores.map((s) => s.map.md5), true, null, mainMods);
+    // Tu nivel base (Mapas y plan): si este perfil es el tuyo. Viejo = la mitad de tu top 20 es de hace más de 6 meses.
+    const dates = top20.map((s) => Date.parse(s.date)).filter(Boolean);
+    const topLv = { stars: Math.round(recLevel.stars * 100) / 100, bpm: Math.round(recLevel.bpm), dt: useDt, mods: mainMods, old: dates.length >= 5 && median(dates) < Date.now() - OLD_TOP, name: user.username, d: Date.now() };
+    const own = me?.username ? me.username.toLowerCase() === user.username.toLowerCase() : myHist().me?.toLowerCase() === user.username.toLowerCase();
+    if (own) { skl.top = topLv; saveSkl(); }
     const beginner = !useDt && level.stars < LOW; // top de menos de 3.5★: se lo manda también al camino
+    const myLvLine = () => `<p class="mylv">${t('✓ Tu nivel para Mapas y el Plan de práctica sale de este top: ★{s}.', { s: f1(topLv.stars - (topLv.old ? 0.5 : 0)) })}${topLv.old ? ' ' + t('Tus mejores jugadas son de hace un tiempo: arrancamos medio punto más abajo.') : ''}</p>`;
     const ppKey = dtShare > 0.5 ? 'dt' : 'nm';
 
     $('#u-result').innerHTML = `
@@ -2647,10 +3102,14 @@
         ${scores.map((s, i) => `<tr><td class="muted">${i + 1}</td><td class="ttl">${esc(s.artist)} - ${esc(s.title)} <span class="muted">[${esc(s.version)}]</span></td>
           <td>${esc(modsOf(s).join('') || 'NM')}</td><td>${f2(s.stars)}</td><td>${(s.acc * 100).toFixed(2)}%</td>
           <td style="color:${s.misses ? 'var(--miss)' : 'var(--ok)'}">${s.misses}</td><td style="color:var(--pink);font-weight:900">${Math.round(s.pp)}</td>
-          <td><button class="btn" data-similar="${s.map.md5}" style="padding:4px 8px;font-size:12px">${t('parecidos')}</button></td></tr>`).join('')}
+          <td><button class="btn" data-similar="${s.map.md5}" data-similar-mods="${normMods(modsOf(s).join(''))}" style="padding:4px 8px;font-size:12px">${t('parecidos')}</button></td></tr>`).join('')}
         </tbody></table>
       </div>
     </section>`;
+    // ¿Este top es el tuyo? Si sí, ya es tu nivel base; si no se sabe, lo podés elegir.
+    $('#u-result').insertAdjacentHTML('afterbegin', own ? myLvLine()
+      : `<p class="mylv">${t('¿Es tu perfil?')} <button type="button" class="btn" id="useTop">${t('Usar este top para mi nivel')}</button></p>`);
+    if (!own) $('#useTop').onclick = (e) => { skl.top = topLv; saveSkl(); e.target.closest('.mylv').outerHTML = myLvLine(); };
   }
 
   // ---------- sesión con osu! ----------

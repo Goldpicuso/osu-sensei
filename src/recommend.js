@@ -149,7 +149,7 @@ export function recommend(db, weaknesses, level, { perFocus = 4, maxFocus = 4, e
       if (f.when && !f.when(m)) continue;
       if (m.stars < target.stars - 0.8 || m.stars > target.stars + 0.6) continue;
       if (m.length < (f.minLength ?? 45)) continue; // mapas de pocos segundos no sirven para practicar
-      const p = pct.get(m);
+      const p = pct.get(m) ?? pct.get(m.nm); // con mods: el percentil del mapa sin mods (los mods no cambian el orden)
       const fit = tw.reduce((s, [t, v]) => s + v * p[t], 0) / wsum;          // qué tanto entrena la debilidad
       const diff = gauss(m.stars - target.stars, 0.35) * gauss(m.bpm / target.bpm - 1, 0.1); // qué tan cerca de tu nivel
       const pop = 0.9 + 0.1 * Math.min(1, Math.log10(1 + (m.playcount ?? 0)) / 6);            // un poco de preferencia por mapas jugados

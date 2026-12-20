@@ -9,10 +9,13 @@
 //      Saca los qualified/pending que se fueron a graveyard y actualiza el estado de los que cambiaron.
 //   4) Deja todo en dist/ listo para `npx wrangler deploy`. Si no cambió nada, avisa (changed=false).
 //
+//   3c) Completa de a poco las estrellas y el pp con HR de los mapas que no los tienen (las bases viejas no los
+//      guardaban): baja su .osu y recalcula el pp. Hasta --max-hr por corrida, los más jugados primero.
+//
 //   3b) Pide los tags de osu! (votados por jugadores) de a poco: primero los sets que nunca se pidieron,
 //      después los que hace más de 30 días que no se actualizan (--max-tags pedidos por corrida).
 //
-// Uso: node tools/update-maps.js <url de la página> [--max-new 2500] [--max-tags 1500] [--min 1.5] [--max 99] [--out dist]
+// Uso: node tools/update-maps.js <url de la página> [--max-new 2500] [--max-tags 1500] [--max-hr 0] [--min 1.5] [--max 99] [--out dist]
 // Necesita OSU_CLIENT_ID y OSU_CLIENT_SECRET (variables de entorno o .env).
 import { writeFile, mkdir, rm, appendFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
@@ -26,7 +29,7 @@ import { toRow, makeData, splitData, loadParts, FIELDS, SITE_FILES, HEADERS } fr
 const argv = process.argv.slice(2);
 const site = (argv.find((a) => /^https?:/.test(a)) || 'https://osu-coach.osucoach.workers.dev').replace(/\/$/, '');
 const opt = (k, d) => { const i = argv.indexOf(`--${k}`); return i >= 0 ? argv[i + 1] : d; };
-const MIN = Number(opt('min', 1.5)), MAX = Number(opt('max', 99)), MAX_NEW = Number(opt('max-new', 2500)), MAX_TAGS = Number(opt('max-tags', 1500));
+const MIN = Number(opt('min', 1.5)), MAX = Number(opt('max', 99)), MAX_NEW = Number(opt('max-new', 2500)), MAX_TAGS = Number(opt('max-tags', 1500)), MAX_HR = Number(opt('max-hr', 0));
 const dist = pathToFileURL(resolve(opt('out', 'dist')) + '/');
 const VOLATILE = new Set(['qualified', 'pending', 'wip']);
 const t0 = Date.now();
@@ -127,6 +130,23 @@ for (const meta of batch) {
   if ((added + fails) % 200 === 0) console.log(`  ${added + fails}/${batch.length} · ${Math.round((Date.now() - t0) / 60000)} min`);
 }
 
+// ---------- 3c) estrellas y pp con HR para los mapas que no los tienen ----------
+const PP_HR = 7; // posición de "★ con HR" en la columna pp (ver toRow en map-rows.js)
+const hrTodo = [...rows.values()].filter((r) => r[col.pp] && r[col.pp][PP_HR] == null && !VOLATILE.has(r[col.status]))
+  .sort((a, b) => (b[col.playcount] ?? 0) - (a[col.playcount] ?? 0));
+let hrAdded = 0, hrFails = 0;
+for (const row of hrTodo.slice(0, MAX_HR)) {
+  try {
+    const { text } = await downloadOsuMd5(row[col.beatmapId]);
+    const p = mapPp(text);
+    if (!p?.hr) throw new Error('sin pp con HR');
+    row[col.pp] = toRow({ style: {} }, p)[col.pp];
+    hrAdded++;
+  } catch (e) { hrFails++; if (hrFails <= 20) console.log(`  HR: error en ${row[col.beatmapId]}: ${e.message}`); }
+  if ((hrAdded + hrFails) % 500 === 0) console.log(`  HR: ${hrAdded + hrFails}/${Math.min(MAX_HR, hrTodo.length)} · ${Math.round((Date.now() - t0) / 60000)} min`);
+}
+if (MAX_HR) console.log(`HR: ${hrAdded} mapas completados, ${hrFails} errores · faltan ${Math.max(0, hrTodo.length - hrAdded)}.`);
+
 // ---------- 3b) tags de osu! (votados por jugadores) ----------
 const today = Math.floor(Date.now() / 864e5), TAG_DAYS = 30;
 let tagNames = pub.tagNames ?? null, tagged = 0, tagFails = 0, md5Fixed = 0;
@@ -169,7 +189,7 @@ for (const [setId, s] of tagTodo) {
 const neverAsked = [...sets.values()].filter((s) => s.day === -1).length;
 console.log(`Tags: ${tagged} sets actualizados (${md5Fixed} md5 corregidos), ${tagFails} errores · quedan ${Math.max(0, neverAsked - tagged)} sets sin pedir nunca.`);
 
-const changed = removed + updated + added + tagged > 0;
+const changed = removed + updated + added + tagged + hrAdded > 0;
 if (pub.range !== RANGE && (todo.length > batch.length || oldFails)) warn(`Rango ${RANGE} sin completar: faltan ${todo.length - batch.length} para la próxima, ${oldFails} errores en ranked/loved.`);
 console.log(`Listo: +${added} nuevos (${md5Diff} con un .osu distinto al de osu!), ${fails} errores, ${removed} sacados, ${updated} actualizados · ${rows.size} en la base · faltan ${todo.length - batch.length} para la próxima.`);
 

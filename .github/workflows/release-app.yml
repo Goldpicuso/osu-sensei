@@ -153,3 +153,26 @@ jobs:
           ' "$VERSION" "$TAG" "$EXE" "$SIG_WIN" "$APPIMAGE" "$SIG_LINUX"
           cat latest.json
           gh release upload "$TAG" latest.json --clobber
+
+  # La página (web/) se publica junto con la app, así la web y la app muestran lo mismo.
+  # Deja la base de mapas que ya está publicada (--solo-pagina): la actualiza el workflow de mapas.
+  pagina:
+    needs: latest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Publicar la página
+        run: |
+          node tools/export-site.js https://osu-coach-api.osucoach.workers.dev --solo-pagina
+          npx wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

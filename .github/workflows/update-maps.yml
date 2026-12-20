@@ -33,7 +33,7 @@ jobs:
 
       - name: Buscar y calcular mapas nuevos
         id: upd
-        run: node tools/update-maps.js https://osu-coach.osucoach.workers.dev --max-new 4000 --max-tags 5000
+        run: node tools/update-maps.js https://osu-coach.osucoach.workers.dev --max-new 4000 --max-tags 5000 --max-hr 4000
         env:
           OSU_CLIENT_ID: ${{ secrets.OSU_CLIENT_ID }}
           OSU_CLIENT_SECRET: ${{ secrets.OSU_CLIENT_SECRET }}

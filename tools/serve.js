@@ -138,7 +138,7 @@ async function handleApi(req, res, parts, url) {
         for (const e of await readdir(d, { withFileTypes: true }).catch(() => [])) {
           const p = join(d, e.name);
           if (e.isDirectory()) await walk(p);
-          else if (e.name.toLowerCase().endsWith('.osr')) out.push({ id: b64(p), name: e.name.replace(/\.osr$/i, ''), mtime: (await stat(p)).mtimeMs });
+          else if (e.name.toLowerCase().endsWith('.osr')) out.push({ id: b64(p), name: e.name.replace(/\.osr$/i, ''), mtime: (await stat(p)).mtimeMs, md5: /^[0-9a-f]{32}-/i.test(e.name) ? e.name.slice(0, 32).toLowerCase() : undefined }); // Data/r: <md5 del mapa>-<fecha>.osr
         }
       };
       await walk(dir);

@@ -148,6 +148,7 @@
   <!-- MAPAS: por habilidad (#/habilidad), parecidos (#/parecidos) y plan de práctica (#/plan) y empezando (#/empezar) -->
   <div id="view-mapas" class="view" hidden>
     <div id="newWeek"></div>
+    <div id="skillLv"></div>
     <div class="seg subtabs" id="mapTabs">
       <a class="btn" href="#/habilidad" data-sub="habilidad" data-t>Por habilidad</a>
       <a class="btn" href="#/parecidos" data-sub="parecidos" data-t>Parecidos</a>
@@ -161,7 +162,7 @@
         <span class="lbl" data-t>Tu nivel:</span>
         <label for="kStars">★</label><input id="kStars" type="number" step="any" min="0" max="12" value="4.5">
         <label for="kBpm">BPM</label><input id="kBpm" type="number" step="1" min="60" max="400" value="180">
-        <div class="seg" id="kMods" role="group" aria-label="Mods"><button type="button" class="btn on" data-mod="nm" data-t>Sin mods</button><button type="button" class="btn" data-mod="dt">DT</button></div>
+        <div class="seg" id="kMods" role="group" aria-label="Mods"><button type="button" class="btn on" data-mod="nm" data-t>Sin mods</button><button type="button" class="btn" data-mod="hd">HD</button><button type="button" class="btn" data-mod="hr">HR</button><button type="button" class="btn" data-mod="dt">DT/NC</button></div>
         <span class="sep"></span>
         <span class="lbl" data-t>Quiero practicar:</span>
         <div class="pickwrap">
@@ -201,7 +202,10 @@
 <footer>
   <div class="credit">© 2026 osu!sensei · <span data-t>creado por</span> <a href="https://osu.ppy.sh/users/GoldPicuso" target="_blank" rel="noopener">GoldPicuso</a><a id="appLink" class="applink" href="https://github.com/Goldpicuso/osu-coach/releases/latest" target="_blank" rel="noopener" data-t>⬇ App para Windows y Linux</a><a id="discordLink" class="discord" target="_blank" rel="noopener" hidden data-t>Unite al Discord</a><a class="support" href="https://ko-fi.com/goldpicuso" target="_blank" rel="noopener" data-t>Apoyame si gustas ☕</a></div>
   <div data-t>proyecto de la comunidad, no afiliado a osu! ni a ppy · los mapas, portadas y previews son de osu! · los análisis se hacen en tu navegador</div>
-  <div><button type="button" class="litebtn" id="liteBtn" title="Sin animaciones ni desenfoques: ayuda si la página va lenta" data-t-attr="title"></button></div>
+  <div><button type="button" class="litebtn" id="liteBtn" title="Sin animaciones ni desenfoques: ayuda si la página va lenta" data-t-attr="title"></button>
+    · <button type="button" class="litebtn" id="dataExport" title="Baja un archivo con tu historial, tu plan, tu nivel y tus marcas, para pasarlos a otra compu o a la app" data-t-attr="title" data-t>Exportar mis datos</button>
+    · <button type="button" class="litebtn" id="dataImport" title="Carga un archivo exportado (reemplaza los datos de acá)" data-t-attr="title" data-t>Importar</button>
+    <input type="file" id="dataFile" accept=".json,application/json" hidden></div>
 </footer>
 
 <!-- Volumen de las canciones: flotante, se puede arrastrar desde ⠿ -->

@@ -453,7 +453,7 @@ fn rep_json(r: &Rep) -> Value {
     let name = r.md5.as_deref().and_then(map_name)
         .or_else(|| r.md5.is_none().then(|| r.path.file_stem().map(|s| s.to_string_lossy().into_owned())).flatten())
         .unwrap_or_else(|| "Partida (mapa que no está en tu carpeta)".into());
-    json!({ "id": hex(&r.path.to_string_lossy()), "name": name, "mtime": r.mtime, "mine": r.md5.is_some() })
+    json!({ "id": hex(&r.path.to_string_lossy()), "name": name, "mtime": r.mtime, "mine": r.md5.is_some(), "md5": r.md5 })
 }
 
 // ---------- API local ----------
@@ -484,6 +484,7 @@ fn api(app: &AppHandle, req: &Request<Vec<u8>>, parts: &[String], query: &str) -
             }
         }
         "pickosu" => pick_osu(app),
+        "savedata" => save_data(app, req),
         "update" => check_update(app),
         "update-install" => install_update(app),
         "beatmap" if arg.len() == 32 && arg.bytes().all(|c| c.is_ascii_hexdigit()) => {
@@ -629,6 +630,18 @@ fn download(app: &AppHandle, set: &str) -> Res {
 }
 
 // ---------- elegir la carpeta de osu! a mano ----------
+// ---------- guardar tus datos (exportar): la página manda el archivo y acá elegís dónde guardarlo ----------
+fn save_data(app: &AppHandle, req: &Request<Vec<u8>>) -> Res {
+    if req.body().is_empty() || !req.body().starts_with(b"{") { return json_res(400, json!({ "error": "No hay datos para guardar." })); }
+    let picked = app.dialog().file().set_title("Guardar tus datos de osu!sensei").set_file_name("osu-sensei-mis-datos.json")
+        .add_filter("JSON", &["json"]).blocking_save_file();
+    let Some(p) = picked.and_then(|f| f.into_path().ok()) else { return json_res(200, json!({ "ok": false, "cancel": true })) };
+    match fs::write(&p, req.body()) {
+        Ok(()) => json_res(200, json!({ "ok": true })),
+        Err(e) => json_res(500, json!({ "error": e.to_string() })),
+    }
+}
+
 fn pick_osu(app: &AppHandle) -> Res {
     let picked = app.dialog().file().set_title("Elegí la carpeta de osu! (donde está osu!.exe) o la de osu!lazer").blocking_pick_folder();
     let Some(p) = picked.and_then(|f| f.into_path().ok()) else { return json_res(200, json!({ "ok": false, "cancel": true })) };

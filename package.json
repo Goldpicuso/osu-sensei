@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node tools/test-replays.mjs",
     "build": "node tools/build.mjs",
     "start": "node tools/serve.js",
     "deploy": "wrangler deploy",

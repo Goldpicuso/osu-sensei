@@ -300,12 +300,15 @@ export function analyze(score, beatmap, replayInfo = {}) {
   const streamHits = hits.filter((o) => o.stream && o.result > 0);
 
   // Tendencia de aim en saltos: + = te pasás (overaim), - = no llegás (underaim)
-  const along = [];
+  // aimPts: dónde golpeaste cada salto, en radios: [adelante(+)/atrás(-) en la dirección del salto, costado, resultado]
+  const along = [], aimPts = [];
   for (const o of objs) {
     if (!o.dir || (o.kind !== 'salto' && o.kind !== 'salto grande')) continue;
     const p = o.press || o.attempt;
     if (!p) continue;
-    along.push(((p.x - o.pos.x) * o.dir.x + (p.y - o.pos.y) * o.dir.y) / o.radius);
+    const fw = ((p.x - o.pos.x) * o.dir.x + (p.y - o.pos.y) * o.dir.y) / o.radius;
+    along.push(fw);
+    if (aimPts.length < 400) aimPts.push([Math.round(fw * 100) / 100, Math.round((((p.x - o.pos.x) * o.dir.y - (p.y - o.pos.y) * o.dir.x) / o.radius) * 100) / 100, o.result]);
   }
 
   // Cómo se mueve el cursor en los saltos (desde el objeto anterior hasta el golpe):
@@ -371,7 +374,9 @@ export function analyze(score, beatmap, replayInfo = {}) {
   }
   const keyStat = (e) => ({ n: e.length, mean: mean(e), ur: std(e) * 10 / rate });
   const fingers = { k1: keyStat(keyErr[1]), k2: keyStat(keyErr[2]) };
-  const tapping = { streamNotes, extraPresses: streamPresses, extra: streamNotes ? streamPresses / streamNotes : 0, fingers };
+  // noTap: notas de stream que ni tocaste (te quedaste corto de golpes)
+  const noTap = runs.flat().filter((o) => o.missKind === 'sin tocar').length;
+  const tapping = { streamNotes, extraPresses: streamPresses, extra: streamNotes ? streamPresses / streamNotes : 0, noTap, fingers };
 
   // Cuánto mantenés cada tecla en los círculos (en los sliders hay que mantener: no cuentan).
   // "De más": bastante más que lo normal para esa tecla en este replay.
@@ -521,7 +526,7 @@ export function analyze(score, beatmap, replayInfo = {}) {
       early: mehTimed.filter((o) => o.hitError < 0).length, late: mehTimed.filter((o) => o.hitError > 0).length,
       notesByKind: Object.fromEntries(Object.entries(byKind).map(([k, g]) => [k, g.n])),
     },
-    aim: { jumpSamples: along.length, overaim: mean(along), move: aimMove },
+    aim: { jumpSamples: along.length, overaim: mean(along), move: aimMove, points: aimPts },
     tapping, holds,
     byKind, byAngle, streamHalf, quarters, missKinds, nerves,
     // Línea de tiempo compacta (para gráficos en la interfaz)

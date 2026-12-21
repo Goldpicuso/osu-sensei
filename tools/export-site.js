@@ -40,7 +40,7 @@ await writeFile(new URL('_headers', dist), HEADERS);
 await writeFile(new URL('files.json', dist), JSON.stringify([...SITE_FILES, 'config.js']));
 
 if (ONLY_PAGE) {
-  for (const [p, text] of splitData(published, true)) await writeFile(new URL(p, dist), text);
+  for (const [p, text] of splitData(published)) await writeFile(new URL(p, dist), text);
   console.log(`dist/ listo · solo la página (base publicada: ${published.maps.length} mapas)${api ? ` · API ${api}` : ''}`);
   process.exit(0);
 }
@@ -54,6 +54,6 @@ for (const m of Object.values(ranked)) {
   if (!m || m.skip) continue;
   rows.push(toRow(m, pp[m.md5], apiList[m.beatmapId]?.stars));
 }
-const parts = splitData(makeData(rows), true);
+const parts = splitData(makeData(rows));
 for (const [p, text] of parts) await writeFile(new URL(p, dist), text);
 console.log(`dist/ listo · ${rows.length} mapas · ${parts.length} archivos${api ? ` · API ${api}` : ' · (sin URL de Worker todavía)'}`);

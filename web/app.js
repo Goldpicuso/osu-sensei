@@ -116,7 +116,8 @@
     } catch { state.local = false; state.desktop = false; state.online = false; }
   }
 
-  const DB_FORMAT = 'cols-v2'; // la actualización automática busca esta marca para publicar la base por columnas
+  // La base viene en dos copias: data/maps-100.json… por columnas (pesa menos) y data/maps.json… por filas (la de
+  // siempre, para las apps viejas). Se usa la de columnas; si no está, la otra.
   // Una sola descarga aunque la pidan varias partes a la vez (Mapas, Plan, Empezando); si falla, se puede volver a pedir.
   // La base publicada (formato 'cols-v2': por columnas, ver src/partRows.js) trae aparte los mapas de principiantes
   // (menos de 3.5★, en `low`): se bajan solo si hacen falta (needLow), así la primera visita baja casi la mitad.
@@ -135,7 +136,8 @@
       const j = await (await fetch(apiUrl('maps'))).json();
       ranked = j.maps; localOnly = j.localOnly; tagNames = j.tagNames ?? {};
     } else {
-      const maps = await getJson('data/maps.json');
+      let maps = await getJson('data/maps-100.json').catch(() => null);
+      if (!maps?.cols) maps = await getJson('data/maps.json');
       // La base viene partida (Cloudflare no sube archivos de más de 25 MB): `more` lista las otras partes.
       const low = new Set(maps.low ?? []);
       maps.maps = L.partRows(maps, maps.fields);

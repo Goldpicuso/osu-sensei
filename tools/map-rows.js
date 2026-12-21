@@ -32,10 +32,16 @@ export const makeData = (rows, tagNames = null, range = null) => ({ version: 1, 
 // mapas más jugados; `more` lista los demás archivos (data/maps-2.json…).
 // Los mapas de principiantes (menos de 3.5★) van en partes aparte, al final de `more`, y `low` dice cuáles son:
 // la página nueva los baja solo cuando hacen falta; las versiones viejas bajan todo `more` y andan igual.
-// columnar: partes por columnas (formato 2, src/partRows.js), que pesan bastante menos. Solo la entiende la
-// página nueva: la actualización automática lo usa recién cuando la página publicada ya lo sabe leer.
-export const PART = 50000, LOW_STARS = 3.5;
-export function splitData(data, columnar = false) {
+// Se publican DOS copias de la base:
+//   - data/maps.json, maps-2.json…: por filas, la de siempre. La leen las apps de escritorio viejas (que bajan la
+//     base del sitio) y las páginas viejas que alguien tenga abiertas.
+//   - data/maps-100.json, maps-101.json…: por columnas (src/partRows.js), pesa bastante menos. La lee la página
+//     nueva (y si no está, usa la de filas). Los números (-100…) son para que la app de escritorio los acepte.
+export const PART = 50000, LOW_STARS = 3.5, COLS_FROM = 100;
+export function splitData(data) {
+  return [...splitSet(data, false), ...splitSet(data, true)];
+}
+function splitSet(data, columnar) {
   const pc = FIELDS.indexOf('playcount'), st = FIELDS.indexOf('stars');
   const byPlays = (a, b) => (b[pc] ?? 0) - (a[pc] ?? 0);
   const chunk = (list) => { const c = []; for (let i = 0; i < list.length; i += PART) c.push(list.slice(i, i + PART)); return c; };
@@ -43,10 +49,11 @@ export function splitData(data, columnar = false) {
   if (!main.length) main.push([]);
   const enc = (rows) => (columnar ? toCols(rows, FIELDS, STYLE) : { maps: rows });
   const rest = [...main.slice(1), ...low];
-  const names = rest.map((_, i) => `data/maps-${i + 2}.json`), lowNames = names.slice(main.length - 1);
+  const first = columnar ? `data/maps-${COLS_FROM}.json` : 'data/maps.json';
+  const names = rest.map((_, i) => `data/maps-${(columnar ? COLS_FROM - 1 : 0) + i + 2}.json`), lowNames = names.slice(main.length - 1);
   const { maps, ...meta } = data;
   return [
-    ['data/maps.json', JSON.stringify({ ...meta, fields: FIELDS, style: STYLE, ...enc(main[0]), ...(names.length && { more: names }), ...(lowNames.length && { low: lowNames }) })],
+    [first, JSON.stringify({ ...meta, fields: FIELDS, style: STYLE, ...enc(main[0]), ...(names.length && { more: names }), ...(lowNames.length && { low: lowNames }) })],
     ...rest.map((rows, i) => [names[i], JSON.stringify(enc(rows))]),
   ];
 }

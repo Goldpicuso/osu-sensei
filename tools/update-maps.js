@@ -204,10 +204,8 @@ if (changed) {
   await writeFile(new URL('_headers', dist), HEADERS);
   // el rango queda marcado como completo recién cuando no falta bajar nada (los qualified/pending que fallan
   // no cuentan: no son parte del relleno de ranked viejos y se vuelven a intentar en cada corrida igual)
-  // Por columnas (pesa menos) solo si la página publicada ya sabe leerlo (su app.js tiene la marca 'cols-v2').
-  const columnar = files.includes('app.js') && (await get('app.js')).toString().includes('cols-v2');
-  console.log(`Formato de la base: ${columnar ? 'por columnas' : 'por filas (la página publicada todavía no lee columnas)'}.`);
-  const parts = splitData(makeData([...rows.values()], tagNames, todo.length - batch.length === 0 && oldFails === 0 ? RANGE : pub.range ?? '4.5-8'), columnar);
+  // Dos copias: por filas (apps y páginas viejas) y por columnas (la página nueva). Ver splitData en map-rows.js.
+  const parts = splitData(makeData([...rows.values()], tagNames, todo.length - batch.length === 0 && oldFails === 0 ? RANGE : pub.range ?? '4.5-8'));
   for (const [p, text] of parts) await writeFile(new URL(p, dist), text);
   console.log(`dist/ listo · ${parts.map(([p, t]) => `${p} ${(t.length / 1e6).toFixed(1)} MB`).join(' · ')}`);
 }

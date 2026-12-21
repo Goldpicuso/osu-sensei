@@ -831,3 +831,7 @@ html.intro-on { overflow: hidden; }
 .cmpsay .trends .down { color: var(--miss); }
 .cmpwrap { overflow-x: auto; min-width: 0; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 .cmpwarn small { display: block; margin-top: 4px; color: var(--muted); font-weight: 700; font-size: 12px; }
+
+/* "Para sumar pp": título y botones de mods */
+.farmh { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; margin-bottom: 14px; }
+.farmh h2 { margin: 0; flex: 1 1 320px; }

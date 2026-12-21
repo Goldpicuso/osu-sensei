@@ -3056,7 +3056,10 @@
       <tbody>${p.cats.map(row).join('')}<tr><td class="muted">${t('En general')}</td><td>${pc(p.all.acc)}%</td><td>${pc(p.all.bad)}%</td><td></td><td class="muted">${p.total}</td></tr></tbody></table>`;
   }
 
-  let farmScales = null; // escalas de similitud por base (sin mods / con DT): se calculan una vez
+  const farmScales = new Map(); // escalas de similitud por mod: se calculan una vez
+  const FARM_KEY = 'osu-coach-farm-mods', FARM_STEP = 10; // mods elegidos en "Para sumar pp" (como skillMods)
+  // pp con 98%. Con HR la base trae solo el SS: se estima con la misma proporción que sin mods.
+  const farmPp = (m) => (m.hr ? (m.pp.nm?.ss ? m.pp.hr.ss * (m.pp.nm[98] / m.pp.nm.ss) : 0) : m.pp?.[ppKeyOf(m)]?.[98] ?? 0);
   // Aviso para los que recién empiezan: los manda al camino por escalones.
   const startHint = () => `<div class="note starthint">🌱 ${t('¿Recién empezás? En <a href="#/empezar">Mapas → Empezando</a> tenés un camino por escalones, con mapas fáciles y consejos.')}</div>`;
   function renderProfile(user, scores, db) {
@@ -3089,25 +3092,46 @@
     const level = { stars: median(top20.map((s) => s.map.stars)), bpm: median(top20.map((s) => s.map.bpm)) };
     const effBpm = median(top20.map((s) => s.map.bpm * rateOf(modsOf(s))));
 
-    // Para sumar pp: parecidos a tu top 15, pero solo los que con 98% te dan más pp que tu play #100,
-    // y con tu mod principal (top mayormente con DT → mapas con DT, con sus estrellas y su pp con DT).
-    const farmDt = dtShare > 0.5;
-    const ref = scores.slice(0, 15).map((s) => s.map);
-    const mainPlays = scores.slice(0, 15).filter((s) => (rateOf(modsOf(s)) > 1) === farmDt);
-    const refStars = (mainPlays.length >= 3 ? mainPlays : scores.slice(0, 15)).map((s) => (farmDt ? s.map.pp?.dt?.stars ?? s.map.stars : s.map.stars));
-    const starsR = [Math.min(...refStars) - 0.3, Math.max(...refStars) + 0.5];
-    const farmPool = poolFor(db, farmDt).recDb;
+    // Para sumar pp: parecidos a tu top 15 (tal como los jugaste, con su mod), pero solo los que con 98% te dan más pp
+    // que tu play #100. Con los mods que elegiste; si nunca elegiste, con HD y/o DT si más de la mitad del top es con ese mod.
     const ppTop = scores.map((s) => s.pp ?? 0).sort((a, b) => b - a);
     const ppFloor = ppTop.length >= 100 ? ppTop[99] : 0; // con menos de 100 plays, cualquier mapa suma
     const weighted = (list) => list.slice(0, 100).reduce((sum, p, i) => sum + p * 0.95 ** i, 0);
     const gainOf = (p) => Math.round(weighted([...ppTop, p].sort((a, b) => b - a)) - weighted(ppTop));
-    const ppOf = (m) => m.pp?.[farmDt ? 'dt' : 'nm']?.[98] ?? 0;
-    farmScales ??= new Map();
-    if (!farmScales.has(farmDt)) { const b = farmPool.filter((m) => !isLow(m)); farmScales.set(farmDt, L.buildScales(b.length ? b : farmPool)); }
-    const farm = L.findSimilar(farmPool, L.averageVector(ref), { filters: { stars: starsR, exclude: new Set(scores.map((s) => s.map.md5)) }, limit: 120, scales: farmScales.get(farmDt) })
+    const hrTopShare = scores.filter((s) => modsOf(s).includes('HR')).length / scores.length;
+    const hdTopShare = scores.filter((s) => modsOf(s).includes('HD')).length / scores.length;
+    const farmSaved = localStorage.getItem(FARM_KEY);
+    const farm = { mods: normMods(farmSaved ?? (hdTopShare > 0.5 ? 'HD' : '') + (dtShare > 0.5 ? 'DT' : '')), shown: FARM_STEP, list: null };
+    const farmRef = scores.slice(0, 15).map((s) => { const mk = normMods(modsOf(s).join('')).replace('HD', ''); return { mk, m: mapFor(s.map, mk) ?? s.map }; });
+    function farmFind(mk) {
+      const same = farmRef.filter((x) => x.mk === mk), refStars = (same.length >= 3 ? same : farmRef).map((x) => x.m.stars);
+      const full = poolFor(db, mk).recDb;
+      if (!farmScales.has(mk)) { const b = full.filter((m) => !isLow(m)); farmScales.set(mk, L.buildScales(b.length ? b : full)); }
       // solo mapas que dan pp: ranked o approved (loved, qualified y pending no suman)
-      .filter((r) => (!r.map.status || r.map.status === 'ranked' || r.map.status === 'approved') && ppOf(r.map) > ppFloor).slice(0, 10).map((r) => ({ ...r, gain: gainOf(ppOf(r.map)) }));
-    const hrShare = scores.filter((s) => modsOf(s).includes('HR')).length / scores.length;
+      const pool = full.filter((m) => (!m.status || m.status === 'ranked' || m.status === 'approved') && farmPp(m) > ppFloor);
+      return L.findSimilar(pool, L.averageVector(farmRef.map((x) => x.m)), { filters: { stars: [Math.min(...refStars) - 0.3, Math.max(...refStars) + 0.5], exclude: new Set(scores.map((s) => s.map.md5)) }, limit: 100, scales: farmScales.get(mk) })
+        .map((r) => ({ ...r, gain: gainOf(farmPp(r.map)) }));
+    }
+    function renderFarm() {
+      const mk = farm.mods;
+      farm.list ??= farmFind(mk.replace('HD', '')); // HD no cambia las estrellas ni la lista: solo la etiqueta
+      showMods($('#farmMods'), 'data-farm', mk);
+      $('#farmSub').textContent = (ppFloor ? t('parecidos a tu top y que con 98% superan tu play #100 ({x}pp)', { x: Math.round(ppFloor) }) : t('parecidos a tus mejores jugadas'))
+        + (mk ? t(' · para jugar con {m}', { m: mk }) : '')
+        + (hasHD(mk) ? t(' · el pp que se muestra es sin contar HD (con HD suele dar un poco más)') : !mk && hrTopShare > 0.5 ? t(' · tu top es mayormente con HR: el pp que se muestra es sin mods (con HR da un poco más)') : '');
+      const cardsOf = (list) => list.map((r) => mapCard({ ...withHD(r.map, mk), owned: db.owned.has(r.map.md5) }, { score: r.match, label: t('parecido'), ppKey: ppKeyOf(r.map), note: r.gain > 0 ? t('+{x}pp a tu total con 98%', { x: r.gain }) : null })).join('');
+      const cards = cardsOf(farm.list.slice(0, farm.shown));
+      const moreBtn = () => farm.list.length > farm.shown ? `<button type="button" class="btn" id="farmMore">${t('Mostrar más')}</button>` : `<span class="muted">${t('No hay más mapas que encajen.')}</span>`;
+      const hrNote = hasHR(mk) && hrShare() < 0.9 ? `<p class="muted" style="font-size:13px">${t('Todavía estoy sumando las estrellas con HR de cada mapa ({p}% listo): por unos días vas a ver menos mapas con HR.', { p: Math.round(hrShare() * 100) })}</p>` : '';
+      $('#farmList').innerHTML = hrNote + (cards ? `<div class="maps">${cards}</div><div class="more">${moreBtn()}</div>`
+        : `<div class="empty">${ppFloor ? t('No encontré mapas parecidos a tu top que con 98% superen tu play #100 ({x}pp). Probá "Por habilidad" en Mapas.', { x: Math.round(ppFloor) }) : t('Todavía no hay suficientes mapas en la base.')}</div>`);
+      $('#farmList').onclick = (e) => {
+        if (!e.target.closest('#farmMore')) return;
+        $('#farmList .maps').insertAdjacentHTML('beforeend', cardsOf(farm.list.slice(farm.shown, farm.shown + FARM_STEP)));
+        farm.shown += FARM_STEP;
+        $('#farmList .more').innerHTML = moreBtn();
+      };
+    }
     // Tu estilo según la comunidad: de qué son los mapas de tu top según los tags que votaron los jugadores.
     const comm = communityStyle(scores.map((s) => s.map), db);
     // Para cubrir lo que te falta: lo que casi no aparece en tu top (por nuestras medidas y por los tags).
@@ -3133,7 +3157,6 @@
     if (own) { skl.top = topLv; saveSkl(); }
     const beginner = !useDt && level.stars < LOW; // top de menos de 3.5★: se lo manda también al camino
     const myLvLine = () => `<p class="mylv">${t('✓ Tu nivel para Mapas y el Plan de práctica sale de este top: ★{s}.', { s: f1(topLv.stars - (topLv.old ? 0.5 : 0)) })}${topLv.old ? ' ' + t('Tus mejores jugadas son de hace un tiempo: arrancamos medio punto más abajo.') : ''}</p>`;
-    const ppKey = dtShare > 0.5 ? 'dt' : 'nm';
 
     $('#u-result').innerHTML = `
     <div class="hero" style="margin-top:20px">
@@ -3186,9 +3209,9 @@
     </section>
 
     <section>
-      <h2>${t('Para sumar pp')} <small>${ppFloor ? t('parecidos a tu top y que con 98% superan tu play #100 ({x}pp)', { x: Math.round(ppFloor) }) : t('parecidos a tus mejores jugadas')}${farmDt ? t(' · tu top es mayormente con DT: mapas para jugar con DT') : ''}${hrShare > 0.5 ? t(' · tu top es mayormente con HR: el pp que se muestra es sin mods (con HR da un poco más)') : ''}</small></h2>
-      ${farm.length ? `<div class="maps">${farm.map((r) => mapCard({ ...r.map, owned: db.owned.has(r.map.md5) }, { score: r.match, label: t('parecido'), ppKey: farmDt ? 'dt' : 'nm', note: r.gain > 0 ? t('+{x}pp a tu total con 98%', { x: r.gain }) : null })).join('')}</div>`
-        : `<div class="empty">${ppFloor ? t('No encontré mapas parecidos a tu top que con 98% superen tu play #100 ({x}pp). Probá "Por habilidad" en Mapas.', { x: Math.round(ppFloor) }) : t('Todavía no hay suficientes mapas en la base.')}</div>`}
+      <div class="farmh"><h2>${t('Para sumar pp')} <small id="farmSub"></small></h2>
+        <div class="seg" id="farmMods" role="group" aria-label="Mods">${[['nm', t('Sin mods')], ['hd', 'HD'], ['hr', 'HR'], ['dt', 'DT/NC']].map(([v, l]) => `<button type="button" class="btn" data-farm="${v}">${l}</button>`).join('')}</div></div>
+      <div id="farmList"></div>
     </section>
     ${recSections(sections, t('Para cubrir lo que te falta'), t('lo que casi no aparece en tu top, un poco por encima de tu nivel'))}
 
@@ -3203,6 +3226,14 @@
         </tbody></table>
       </div>
     </section>`;
+    renderFarm();
+    $('#farmMods').onclick = (e) => {
+      const b = e.target.closest('[data-farm]');
+      if (!b) return;
+      Object.assign(farm, { mods: toggleMod(farm.mods, b.dataset.farm), shown: FARM_STEP, list: null });
+      try { localStorage.setItem(FARM_KEY, farm.mods); } catch { /* sin lugar: vale para esta vez */ }
+      renderFarm();
+    };
     // ¿Este top es el tuyo? Si sí, ya es tu nivel base; si no se sabe, lo podés elegir.
     $('#u-result').insertAdjacentHTML('afterbegin', own ? myLvLine()
       : `<p class="mylv">${t('¿Es tu perfil?')} <button type="button" class="btn" id="useTop">${t('Usar este top para mi nivel')}</button></p>`);

@@ -1527,11 +1527,11 @@
     const pool = poolFor(db, mk);
     const opts = { perFocus: 4, exclude: ex, owned: db.owned, pct: pool.pct, filter, tagNames: db.tagNames };
     let sections;
-    if (personal) {
+    if (personal || level.fingerBpm) {
       const sets = new Set();
-      sections = weak.flatMap((w) => {
-        const off = skillOffset(w.id, level.stars);
-        const [s] = L.recommend(pool.recDb, [w], { ...level, stars: level.stars + off }, { ...opts, maxFocus: 1, excludeSets: sets });
+      sections = (personal ? weak : weak.slice(0, 4)).flatMap((w) => { // 4: lo mismo que muestra L.recommend de una
+        const off = personal ? skillOffset(w.id, level.stars) : starNudge();
+        const [s] = L.recommend(pool.recDb, [w], { ...level, stars: level.stars + off, bpm: bpmFor(w.id, level) }, { ...opts, maxFocus: 1, excludeSets: sets });
         if (!s) return [];
         for (const x of s.maps) sets.add(x.map.setId ?? x.map.md5);
         s.nudge = off;
@@ -1545,24 +1545,32 @@
     for (const s of sections) s.block = block;
     return sections;
   }
+  // Lo que depende de la velocidad de los dedos: poner DT no te hace tocar más rápido.
+  const FINGER = new Set(['streams', 'stamina', 'stream-speed', 'bursts', 'finger-control', 'alt']);
+  const bpmFor = (id, level) => (level.fingerBpm && FINGER.has(id) ? level.fingerBpm : level.bpm);
   // La misma lista con otros mods, a tu misma dificultad: las estrellas que jugás no cambian. El BPM sí: a iguales
-  // estrellas, los mapas con DT son más rápidos, así que se pasa del BPM típico de unos al de los otros.
+  // estrellas, los mapas con DT son más rápidos. Al sacar DT se baja al BPM típico de esas estrellas; al ponerlo se sube
+  // solo a mitad de camino (de 200 a ~230, no a 270), y en streams y bursts no se sube nada.
   function recsWith(cur, mods) {
     const block = cur.orig ?? cur; // siempre desde la lista original: ida y vuelta no corre el nivel
     const mk = normMods(mods), stars = block.level.stars - modStars(block.mods);
-    let bpm = block.level.bpm;
+    let bpm = block.level.bpm, fingerBpm = null;
     if (hasDT(mk) !== hasDT(block.mods)) {
       const typical = (m) => { const v = poolFor(block.db, m).recDb.filter((x) => Math.abs(x.stars - stars) < 0.3).map((x) => x.bpm); return v.length >= 20 ? median(v) : 0; };
       const from = typical(block.mods), to = typical(mk);
-      if (from && to) bpm = Math.round(bpm * to / from);
+      if (from && to) {
+        const k = to / from;
+        fingerBpm = Math.round(bpm * Math.min(1, k));
+        bpm = Math.round(bpm * (k > 1 ? Math.sqrt(k) : k));
+      }
     }
-    const out = recs(block.db, block.weak, { ...block.level, stars, bpm }, block.exclude, false, block.filter, mk, block.personal);
+    const out = recs(block.db, block.weak, { ...block.level, stars, bpm, fingerBpm }, block.exclude, false, block.filter, mk, block.personal);
     if (out.length) out[0].block.orig = block;
     return out;
   }
   const modBtns = (attr, mk = null) => `<div class="seg modseg" role="group" aria-label="Mods">${[['nm', t('Sin mods')], ['hd', 'HD'], ['hr', 'HR'], ['dt', 'DT/NC']].map(([v, l]) => `<button type="button" class="btn${mk != null && (v === 'nm' ? !mk : mk.includes(v.toUpperCase())) ? ' on' : ''}" ${attr}="${v}">${l}</button>`).join('')}</div>`;
   const nudgeFor = (s) => (s.block?.personal ? skillOffset(s.weakness.id, s.block.level.stars) : starNudge());
-  const targetText = (s) => t('apuntá a ★{s} · ~{b} BPM', { s: f1(s.target.stars), b: Math.round(s.target.bpm) }) + (s.block?.mods ? t(' · con {m}', { m: s.block.mods }) : '') + (s.weakness.count > 1 ? t(' · te pasó en {n} replays', { n: s.weakness.count }) : '');
+  const targetText = (s) => t('apuntá a ★{s} · ~{b} BPM', { s: f1(s.target.stars), b: Math.round(s.target.bpm) }) + (hasDT(s.block?.mods) ? t(' (mapa de ~{b})', { b: Math.round(s.target.bpm / 1.5) }) : '') + (s.block?.mods ? t(' · con {m}', { m: s.block.mods }) : '') + (s.weakness.count > 1 ? t(' · te pasó en {n} replays', { n: s.weakness.count }) : '');
   const recCard = (x, mods) => mapCard({ ...withHD(x.map, mods), owned: x.owned }, { score: x.fit * 100, fb: true, ppKey: ppKeyOf(x.map), voted: x.voted });
 
   function recSections(sections, title, sub, emptyMsg = t('Todavía no hay mapas que encajen (la base sigue descargándose).')) {
@@ -1586,7 +1594,7 @@
     const block = recBlocks[bi], s = block.sections[si];
     const shown = $$('.focus', focusEl.closest('section')).flatMap((f) => $$('.map[data-md5]', f).map((c) => cardMaps.get(c.dataset.md5)).filter(Boolean));
     const ex = new Set([...block.exclude, ...Object.keys(feedback), ...shown.map((m) => m.md5)]);
-    const level = { ...block.level, stars: block.level.stars + nudgeFor(s) };
+    const level = { ...block.level, stars: block.level.stars + nudgeFor(s), bpm: bpmFor(s.weakness.id, block.level) };
     const pool = poolFor(block.db, block.mods);
     const [r] = L.recommend(pool.recDb, [s.weakness], level, { perFocus: n, maxFocus: 1, exclude: ex, excludeSets: new Set(shown.map((m) => m.setId ?? m.md5)), owned: block.db.owned, pct: pool.pct, filter: block.filter, tagNames: block.db.tagNames });
     const box = $('.maps', focusEl);

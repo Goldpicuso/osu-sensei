@@ -1541,24 +1541,42 @@
       sections = L.recommend(pool.recDb, weak, { ...level, stars: level.stars + starNudge() }, opts);
       for (const s of sections) s.nudge = starNudge();
     }
-    const block = { db, level, exclude, sections, filter, mods: mk, personal };
+    const block = { db, weak, level, exclude, sections, filter, mods: mk, personal };
     for (const s of sections) s.block = block;
     return sections;
   }
+  // La misma lista con otros mods, a tu misma dificultad: las estrellas que jugás no cambian. El BPM sí: a iguales
+  // estrellas, los mapas con DT son más rápidos, así que se pasa del BPM típico de unos al de los otros.
+  function recsWith(cur, mods) {
+    const block = cur.orig ?? cur; // siempre desde la lista original: ida y vuelta no corre el nivel
+    const mk = normMods(mods), stars = block.level.stars - modStars(block.mods);
+    let bpm = block.level.bpm;
+    if (hasDT(mk) !== hasDT(block.mods)) {
+      const typical = (m) => { const v = poolFor(block.db, m).recDb.filter((x) => Math.abs(x.stars - stars) < 0.3).map((x) => x.bpm); return v.length >= 20 ? median(v) : 0; };
+      const from = typical(block.mods), to = typical(mk);
+      if (from && to) bpm = Math.round(bpm * to / from);
+    }
+    const out = recs(block.db, block.weak, { ...block.level, stars, bpm }, block.exclude, false, block.filter, mk, block.personal);
+    if (out.length) out[0].block.orig = block;
+    return out;
+  }
+  const modBtns = (attr, mk = null) => `<div class="seg modseg" role="group" aria-label="Mods">${[['nm', t('Sin mods')], ['hd', 'HD'], ['hr', 'HR'], ['dt', 'DT/NC']].map(([v, l]) => `<button type="button" class="btn${mk != null && (v === 'nm' ? !mk : mk.includes(v.toUpperCase())) ? ' on' : ''}" ${attr}="${v}">${l}</button>`).join('')}</div>`;
   const nudgeFor = (s) => (s.block?.personal ? skillOffset(s.weakness.id, s.block.level.stars) : starNudge());
   const targetText = (s) => t('apuntá a ★{s} · ~{b} BPM', { s: f1(s.target.stars), b: Math.round(s.target.bpm) }) + (s.block?.mods ? t(' · con {m}', { m: s.block.mods }) : '') + (s.weakness.count > 1 ? t(' · te pasó en {n} replays', { n: s.weakness.count }) : '');
   const recCard = (x, mods) => mapCard({ ...withHD(x.map, mods), owned: x.owned }, { score: x.fit * 100, fb: true, ppKey: ppKeyOf(x.map), voted: x.voted });
 
   function recSections(sections, title, sub, emptyMsg = t('Todavía no hay mapas que encajen (la base sigue descargándose).')) {
     if (!sections.length) return '';
-    const bi = recBlocks.push(sections[0].block) - 1;
-    return `<section><h2>${title} <small>${sub}</small></h2>
+    const block = sections[0].block, bi = recBlocks.push(block) - 1;
+    Object.assign(block, { title, sub, emptyMsg }); // para volver a armarla con otros mods
+    const h2 = `<h2>${title} <small>${sub}</small></h2>`;
+    return `<section>${block.personal ? h2 : `<div class="farmh">${h2}${modBtns('data-recmod', block.mods)}</div>`}
       ${sections.map((s, si) => `
         <div class="focus" data-rec="${bi}:${si}">
           <div class="focus-h"><h3>${esc(t(s.label))}</h3><span class="target">${targetText(s)}</span>
             ${s.maps.length ? `<button class="btn" style="margin-left:auto;padding:5px 10px;font-size:13px" data-packall>${t('+ agregar todos al pack')}</button>` : ''}</div>
           ${s.maps.length ? `<div class="maps">${s.maps.map((x) => recCard(x, s.block?.mods)).join('')}</div>
-            <div class="more"><button class="btn" data-more>${t('Mostrar más')}</button></div>` : `<div class="empty">${emptyMsg}</div>`}
+            <div class="more"><button class="btn" data-more>${t('Mostrar más')}</button></div>` : `<div class="empty">${block.orig ? t('No encontré mapas de tu nivel para esto con esos mods. Probá con otros.') : emptyMsg}</div>`}
         </div>`).join('')}
     </section>`;
   }
@@ -1629,6 +1647,14 @@
   document.addEventListener('click', (e) => {
     const more = e.target.closest('[data-more]');
     if (more) { moreFor(more.closest('.focus'), 4); return; }
+    const rm = e.target.closest('[data-recmod]');
+    if (rm) {
+      const sec = rm.closest('section'), block = recBlocks[Number($('.focus', sec).dataset.rec.split(':')[0])];
+      const mk = toggleMod(block.mods, rm.dataset.recmod);
+      if (block.onMods) { block.onMods(mk); return; } // Perfil: la elección vale para todas sus listas
+      sec.outerHTML = recSections(recsWith(block, mk), block.title, block.sub, block.emptyMsg);
+      return;
+    }
     const b = e.target.closest('[data-fb]');
     if (!b) return;
     const card = b.closest('.map') ?? b.closest('#mpop')?._card;
@@ -3057,7 +3083,7 @@
   }
 
   const farmScales = new Map(); // escalas de similitud por mod: se calculan una vez
-  const FARM_KEY = 'osu-coach-farm-mods', FARM_STEP = 10; // mods elegidos en "Para sumar pp" (como skillMods)
+  const FARM_KEY = 'osu-coach-farm-mods', FARM_STEP = 10; // mods elegidos en Perfil (como skillMods)
   // pp con 98%. Con HR la base trae solo el SS: se estima con la misma proporción que sin mods.
   const farmPp = (m) => (m.hr ? (m.pp.nm?.ss ? m.pp.hr.ss * (m.pp.nm[98] / m.pp.nm.ss) : 0) : m.pp?.[ppKeyOf(m)]?.[98] ?? 0);
   // Aviso para los que recién empiezan: los manda al camino por escalones.
@@ -3093,15 +3119,13 @@
     const effBpm = median(top20.map((s) => s.map.bpm * rateOf(modsOf(s))));
 
     // Para sumar pp: parecidos a tu top 15 (tal como los jugaste, con su mod), pero solo los que con 98% te dan más pp
-    // que tu play #100. Con los mods que elegiste; si nunca elegiste, con HD y/o DT si más de la mitad del top es con ese mod.
+    // que tu play #100. Con los mods que elegiste; si nunca elegiste, con los que más usás en tu top (mainMods).
     const ppTop = scores.map((s) => s.pp ?? 0).sort((a, b) => b - a);
     const ppFloor = ppTop.length >= 100 ? ppTop[99] : 0; // con menos de 100 plays, cualquier mapa suma
     const weighted = (list) => list.slice(0, 100).reduce((sum, p, i) => sum + p * 0.95 ** i, 0);
     const gainOf = (p) => Math.round(weighted([...ppTop, p].sort((a, b) => b - a)) - weighted(ppTop));
     const hrTopShare = scores.filter((s) => modsOf(s).includes('HR')).length / scores.length;
-    const hdTopShare = scores.filter((s) => modsOf(s).includes('HD')).length / scores.length;
-    const farmSaved = localStorage.getItem(FARM_KEY);
-    const farm = { mods: normMods(farmSaved ?? (hdTopShare > 0.5 ? 'HD' : '') + (dtShare > 0.5 ? 'DT' : '')), shown: FARM_STEP, list: null };
+    const farm = { mods: '', shown: FARM_STEP, list: null };
     const farmRef = scores.slice(0, 15).map((s) => { const mk = normMods(modsOf(s).join('')).replace('HD', ''); return { mk, m: mapFor(s.map, mk) ?? s.map }; });
     function farmFind(mk) {
       const same = farmRef.filter((x) => x.mk === mk), refStars = (same.length >= 3 ? same : farmRef).map((x) => x.m.stars);
@@ -3150,6 +3174,20 @@
     const recLevel = useDt ? { stars: median(dtTop.map((s) => s.map.pp.dt.stars)), bpm: median(dtTop.map((s) => s.map.bpm * 1.5)) }
       : useHr ? { stars: median(hrTop.map((s) => s.map.pp.hr.stars)), bpm: level.bpm } : level;
     const sections = recs(db, weak, { stars: recLevel.stars + 0.3, bpm: recLevel.bpm }, scores.map((s) => s.map.md5), true, null, mainMods);
+    farm.mods = normMods(localStorage.getItem(FARM_KEY) ?? mainMods);
+    const gapHtml = () => {
+      const list = sections.length && farm.mods !== mainMods ? recsWith(sections[0].block, farm.mods) : sections;
+      if (list.length) list[0].block.onMods = setProfMods;
+      return recSections(list, t('Para cubrir lo que te falta'), t('lo que casi no aparece en tu top, un poco por encima de tu nivel'));
+    };
+    function setProfMods(mk) {
+      Object.assign(farm, { mods: mk, shown: FARM_STEP, list: null });
+      try { localStorage.setItem(FARM_KEY, mk); } catch { /* sin lugar: vale para esta vez */ }
+      const gap = $('#gapRecs'), y = gap.getBoundingClientRect().top, below = y < innerHeight / 2; // tocaste los de abajo: que no salte la página
+      renderFarm();
+      gap.innerHTML = gapHtml();
+      if (below) scrollBy({ top: gap.getBoundingClientRect().top - y, behavior: 'instant' });
+    }
     // Tu nivel base (Mapas y plan): si este perfil es el tuyo. Viejo = la mitad de tu top 20 es de hace más de 6 meses.
     const dates = top20.map((s) => Date.parse(s.date)).filter(Boolean);
     const topLv = { stars: Math.round(recLevel.stars * 100) / 100, bpm: Math.round(recLevel.bpm), dt: useDt, mods: mainMods, old: dates.length >= 5 && median(dates) < Date.now() - OLD_TOP, name: user.username, d: Date.now() };
@@ -3210,10 +3248,10 @@
 
     <section>
       <div class="farmh"><h2>${t('Para sumar pp')} <small id="farmSub"></small></h2>
-        <div class="seg" id="farmMods" role="group" aria-label="Mods">${[['nm', t('Sin mods')], ['hd', 'HD'], ['hr', 'HR'], ['dt', 'DT/NC']].map(([v, l]) => `<button type="button" class="btn" data-farm="${v}">${l}</button>`).join('')}</div></div>
+        <div id="farmMods">${modBtns('data-farm')}</div></div>
       <div id="farmList"></div>
     </section>
-    ${recSections(sections, t('Para cubrir lo que te falta'), t('lo que casi no aparece en tu top, un poco por encima de tu nivel'))}
+    <div id="gapRecs">${gapHtml()}</div>
 
     <section>
       <h2>${t('Tus top plays')}</h2>
@@ -3227,13 +3265,7 @@
       </div>
     </section>`;
     renderFarm();
-    $('#farmMods').onclick = (e) => {
-      const b = e.target.closest('[data-farm]');
-      if (!b) return;
-      Object.assign(farm, { mods: toggleMod(farm.mods, b.dataset.farm), shown: FARM_STEP, list: null });
-      try { localStorage.setItem(FARM_KEY, farm.mods); } catch { /* sin lugar: vale para esta vez */ }
-      renderFarm();
-    };
+    $('#farmMods').onclick = (e) => { const b = e.target.closest('[data-farm]'); if (b) setProfMods(toggleMod(farm.mods, b.dataset.farm)); };
     // ¿Este top es el tuyo? Si sí, ya es tu nivel base; si no se sabe, lo podés elegir.
     $('#u-result').insertAdjacentHTML('afterbegin', own ? myLvLine()
       : `<p class="mylv">${t('¿Es tu perfil?')} <button type="button" class="btn" id="useTop">${t('Usar este top para mi nivel')}</button></p>`);

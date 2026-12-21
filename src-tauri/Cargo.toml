@@ -1,6 +1,6 @@
 [package]
 name = "osu-coach"
-version = "0.8.1"
+version = "0.8.2"
 description = "osu!sensei — analizá tus replays y encontrá mapas para practicar"
 authors = ["GoldPicuso"]
 edition = "2021"

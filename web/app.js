@@ -116,30 +116,56 @@
     } catch { state.local = false; state.desktop = false; state.online = false; }
   }
 
+  const DB_FORMAT = 'cols-v2'; // la actualización automática busca esta marca para publicar la base por columnas
   // Una sola descarga aunque la pidan varias partes a la vez (Mapas, Plan, Empezando); si falla, se puede volver a pedir.
-  let dbLoading = null;
-  function loadDb() {
-    if (state.db) return Promise.resolve(state.db);
-    return (dbLoading ??= loadDbOnce().finally(() => { dbLoading = null; }));
+  // La base publicada (formato 'cols-v2': por columnas, ver src/partRows.js) trae aparte los mapas de principiantes
+  // (menos de 3.5★, en `low`): se bajan solo si hacen falta (needLow), así la primera visita baja casi la mitad.
+  let dbLoading = null, lowLoading = null;
+  const LOW_NEED = 4.2; // con un nivel de menos de esto se recomiendan mapas de menos de 3.5★
+  const autoLow = () => { const lv = baseLevel(); return !!lv && !hasDT(lvMods(lv)) && lv.stars < LOW_NEED; };
+  function loadDb(needLow = autoLow()) {
+    const ready = state.db ? Promise.resolve(state.db) : (dbLoading ??= loadDbOnce().finally(() => { dbLoading = null; }));
+    return needLow ? ready.then(loadLow) : ready;
   }
+  // Si la caché del navegador falla (pasa con archivos grandes), se pide de nuevo sin caché.
+  const getJson = (p) => fetch(p).then((r) => r.json()).catch(() => fetch(p, { cache: 'no-store' }).then((r) => r.json()));
   async function loadDbOnce() {
     let ranked, localOnly = [], tagNames = {};
     if (state.local && !state.desktop) {
       const j = await (await fetch(apiUrl('maps'))).json();
       ranked = j.maps; localOnly = j.localOnly; tagNames = j.tagNames ?? {};
     } else {
-      // Si la caché del navegador falla (pasa con archivos grandes), se pide de nuevo sin caché.
-      const getJson = (p) => fetch(p).then((r) => r.json()).catch(() => fetch(p, { cache: 'no-store' }).then((r) => r.json()));
       const maps = await getJson('data/maps.json');
       // La base viene partida (Cloudflare no sube archivos de más de 25 MB): `more` lista las otras partes.
-      for (const part of await Promise.all((maps.more ?? []).map(getJson))) maps.maps.push(...part.maps);
+      const low = new Set(maps.low ?? []);
+      maps.maps = L.partRows(maps, maps.fields);
+      for (const part of await Promise.all((maps.more ?? []).filter((p) => !low.has(p)).map(getJson))) maps.maps.push(...L.partRows(part, maps.fields));
+      state.lowParts = [...low];
+      state.dbMeta = { fields: maps.fields, style: maps.style };
       ranked = L.decodeMaps(maps);
       tagNames = maps.tagNames ?? {}; // tags de osu! votados por jugadores (si la base ya los tiene)
       if (state.desktop) { // marca los mapas que ya tenés en tu carpeta Songs
-        const have = new Set((await (await fetch(apiUrl('owned'))).json()).md5s);
-        for (const m of ranked) m.owned = have.has(m.md5);
+        state.ownedMd5 = new Set((await (await fetch(apiUrl('owned'))).json()).md5s);
+        for (const m of ranked) m.owned = state.ownedMd5.has(m.md5);
       }
     }
+    return buildDb(ranked, localOnly, tagNames);
+  }
+  // Los mapas de principiantes, cuando hacen falta (Empezando, un nivel bajo, buscar en Parecidos).
+  function loadLow() {
+    if (!state.lowParts?.length) return Promise.resolve(state.db);
+    return (lowLoading ??= (async () => {
+      const rows = [];
+      for (const part of await Promise.all(state.lowParts.map(getJson))) rows.push(...L.partRows(part, state.dbMeta.fields));
+      const extra = L.decodeMaps({ ...state.dbMeta, maps: rows });
+      if (state.ownedMd5) for (const m of extra) m.owned = state.ownedMd5.has(m.md5);
+      state.lowParts = [];
+      buildDb([...state.db.ranked, ...extra], state.db.localOnly, state.db.tagNames);
+      if (similarState.ready) { similarState.pool = state.db.all; similarState.pools = {}; }
+      return state.db;
+    })().finally(() => { lowLoading = null; }));
+  }
+  function buildDb(ranked, localOnly, tagNames) {
     const all = [...ranked, ...localOnly];
     for (const m of ranked) m.status ??= 'ranked';
     // Recomendaciones: solo mapas que ya no cambian (qualified/pending todavía pueden editarse o desaparecer).
@@ -151,7 +177,7 @@
     // main: los mapas de 3.5★ para arriba (lo que tenía la base antes de sumar los de principiantes). Los promedios y
     // las comparaciones ("tu top tiene mucho de…", parecidos) se siguen haciendo con esos, así no cambian para nadie.
     const main = recDb.filter((m) => !isLow(m)), low = recDb.filter(isLow);
-    state.db = { ranked, all, recDb, main: main.length ? main : recDb, low, owned, byMd5, byId, tagNames, pct: bandPct(recDb) };
+    state.db = { ranked, localOnly, all, recDb, main: main.length ? main : recDb, low, owned, byMd5, byId, tagNames, pct: bandPct(recDb) };
     return state.db;
   }
 
@@ -302,6 +328,72 @@
   }
   setTimeout(showNews, document.documentElement.classList.contains('intro-on') ? 2300 : 800);
 
+  // ---------- guías: una ventana con pasos que aparece la primera vez que entrás a una sección ----------
+  // Se vuelve a ver con el botón "?" del título. Para otra sección: sumá sus pasos a GUIDES y llamá a helpButton + showGuide.
+  const GUIDES = {
+    plan: [
+      ['week', 'Qué es', 'Una semana de práctica: 5 sesiones cortas con mapas elegidos para lo que más te cuesta.'],
+      ['setup', 'Armarlo', 'Elegí hasta 3 cosas para practicar (si analizaste replays, te las propongo yo), tu nivel, los mods si querés y cuántos mapas por sesión.'],
+      ['play', 'Jugarlo', 'Cada sesión trae un mapa para calentar, los del foco del día y un desafío un poco más difícil. Jugalos en orden y tildá cada uno al terminarlo, aunque no lo pases.'],
+      ['progress', 'Ver si mejorás', 'Tocá 🔍 analizar en cada mapa (o anotá el intento a mano). Arriba vas a ver el informe de la semana, y tu nivel por habilidad se ajusta solo.'],
+    ],
+  };
+  // Escenas de las guías: una maqueta chiquita de la app que se mueve sola (CSS, en bucle). Con modo liviano o
+  // "reducir movimiento" se ve quieta, en su estado final. Los textos se traducen como el resto.
+  const CURSOR = '<svg class="gs-cur" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3l14 8-6 1.6L10 19z" fill="#fff" stroke="#131118" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+  const SCENES = {
+    week: () => `<div class="gs gs-week">${['🎯', '🌊', '🎯', '🌊', '🎯'].map((e, i) => `<div class="d" style="--i:${i}"><small>${t('Sesión {n}', { n: i + 1 })}</small><span>${e}</span><i></i></div>`).join('')}</div>`,
+    setup: () => `<div class="gs gs-setup">
+        <div class="chips">${[t('Saltos'), t('Streams'), t('Sliders'), t('Tech')].map((x, i) => `<span class="c c${i}">${esc(x)}</span>`).join('')}</div>
+        <div class="mods"><span class="c m0">HD</span><span class="c m1">HR</span><span class="c m2">DT</span><span class="lv">★ 5.8</span></div>
+        <div class="go">${t('Armar mi plan de la semana')}</div>${CURSOR}</div>`,
+    play: () => `<div class="gs gs-play">${[['warm', '#4fc0ff', 4.9], ['focus', '#ff66aa', 5.6], ['push', '#c645b8', 6.3]].map(([r, col, s], i) => `
+        <div class="row r${i}"><span class="ck"><b>✓</b></span><span class="cv" style="background:${col}"></span>
+          <span class="tx"><i></i><i></i></span><span class="tg tg-${r}">${t(PLAN_ROLES[r])}</span>${starBadge(s)}</div>`).join('')}</div>`,
+    progress: () => `<div class="gs gs-prog">
+        <div class="card"><span class="cv"></span><span class="tx"><i></i><i></i></span><span class="an">🔍 ${t('analizar')}</span></div>
+        <div class="res"><b>96.2%</b> · 2✕ · <span>${t('Rompés sliders')}</span></div>
+        <div class="lvl"><span>${t('Sliders')}</span><div class="bar"><i></i></div><b>★6.1 → ★6.3</b></div>${CURSOR}</div>`,
+  };
+  const GUIDE_KEY = 'osu-coach-guides';
+  const guideSeen = (id) => { try { return JSON.parse(localStorage.getItem(GUIDE_KEY) || '{}')[id]; } catch { return true; } };
+  const guideMark = (id) => { try { const g = JSON.parse(localStorage.getItem(GUIDE_KEY) || '{}'); g[id] = 1; localStorage.setItem(GUIDE_KEY, JSON.stringify(g)); } catch { /* no pasa nada */ } };
+  function showGuide(id) {
+    const steps = GUIDES[id];
+    if (!steps || $('#guide')) return;
+    guideMark(id);
+    let i = 0;
+    document.body.insertAdjacentHTML('beforeend', `<div id="guide" class="guide-bg"><div class="guide" role="dialog" aria-modal="true" aria-labelledby="guideH"></div></div>`);
+    const bg = $('#guide'), box = $('.guide', bg);
+    const close = () => { bg.remove(); document.removeEventListener('keydown', key); };
+    const draw = () => {
+      const [scene, title, text] = steps[i], last = i === steps.length - 1;
+      box.innerHTML = `<button class="x" data-g="close" title="${t('Cerrar')}">✕</button>
+        <div class="gscene">${SCENES[scene]?.() ?? ''}</div>
+        <small class="guide-n">${t('Paso {a} de {b}', { a: i + 1, b: steps.length })}</small>
+        <h3 id="guideH">${t(title)}</h3><p>${t(text)}</p>
+        <div class="guide-dots">${steps.map((_, k) => `<i class="${k === i ? 'on' : ''}"></i>`).join('')}</div>
+        <div class="guide-b">${last ? '' : `<button class="btn linkbtn" data-g="close">${t('Saltar')}</button>`}<span></span>
+          ${i ? `<button class="btn" data-g="prev">${t('Anterior')}</button>` : ''}<button class="btn pri" data-g="${last ? 'close' : 'next'}">${last ? t('¡Listo!') : t('Siguiente')}</button></div>`;
+      $('.btn.pri', box).focus();
+    };
+    const key = (e) => { if (e.key === 'Escape') close(); else if (e.key === 'ArrowRight' && i < steps.length - 1) { i++; draw(); } else if (e.key === 'ArrowLeft' && i) { i--; draw(); } };
+    document.addEventListener('keydown', key);
+    bg.onclick = (e) => {
+      if (e.target === bg) return close();
+      const g = e.target.closest('[data-g]')?.dataset.g;
+      if (g === 'close') close(); else if (g === 'next') { i++; draw(); } else if (g === 'prev') { i--; draw(); }
+    };
+    draw();
+  }
+  // Botón "?" al final de un título, para volver a ver la guía.
+  function helpButton(sel, id) {
+    const h = $(sel);
+    if (!h || $('.helpbtn', h)) return;
+    h.insertAdjacentHTML('beforeend', `<button type="button" class="helpbtn" title="${t('Cómo funciona')}" aria-label="${t('Cómo funciona')}">?</button>`);
+    $('.helpbtn', h).onclick = () => showGuide(id);
+  }
+
   // ---------- exportar / importar tus datos (historial, plan, nivel, marcas, pack...) ----------
   // Todo vive en este navegador o en la app; con esto se pasa de uno a otro, o a otra compu. Nada va a ningún servidor.
   const DATA_PREFIX = 'osu-coach-';
@@ -386,7 +478,7 @@
       viewer.audio = bm.audio ? (bm.audio.startsWith('/') ? API + bm.audio : bm.audio) : null;
       // Sin la música en tu PC (web, o lazer): se baja el mapa del espejo y se saca la canción de ahí.
       viewer.setId = analysis.map.setId; viewer.audioFile = audioFile;
-      const db = await loadDb();
+      const db = await loadDb(L.playerLevel(analysis).stars < LOW_NEED || autoLow());
       // Jugado con mods (DT, HR, HD): el nivel ya sale con esos mods (estrellas y BPM), así que se recomiendan mapas para jugar con ellos.
       const sections = recs(db, L.collectWeaknesses([analysis]), L.playerLevel(analysis), [analysis.md5], true, null, normMods(analysis.map.rate > 1 ? 'DT' + (analysis.map.mods ?? '') : analysis.map.mods));
       const vs = vsAverage(rep, analysis); // antes de guardarlo, así no se compara consigo mismo
@@ -1864,7 +1956,7 @@
     const dtA = A.filter((a) => a.map.rate > 1), useDt = dtA.length > A.length / 2;
     const levels = (useDt ? dtA : A.filter((a) => a.map.rate <= 1)).map(L.playerLevel);
     const level = { stars: median(levels.map((l) => l.stars)), bpm: median(levels.map((l) => l.bpm)) };
-    const db = await loadDb();
+    const db = await loadDb(level.stars < LOW_NEED || autoLow());
     const sections = recs(db, weak, level, A.map((a) => a.md5), true, null, useDt);
     // patrones sumados
     const kinds = {};
@@ -1979,6 +2071,7 @@
     input.oninput = () => {
       const q = input.value.trim().toLowerCase();
       if (q.length < 2) { sug.hidden = true; return; }
+      if (state.lowParts?.length) loadLow().then(() => { if (input.value.trim().toLowerCase() === q) input.oninput(); }); // buscar en toda la base
       const words = wordsOf(q);
       const hits = similarState.pool.filter((m) => textOk(m, words))
         .sort((a, b) => (b.owned - a.owned) || ((b.playcount ?? 0) - (a.playcount ?? 0))).slice(0, 14);
@@ -2085,9 +2178,10 @@
       $('#kForm').requestSubmit();
     };
     stars.oninput = bpm.oninput = () => { skillTyped = true; };
-    $('#kForm').onsubmit = (e) => {
+    $('#kForm').onsubmit = async (e) => {
       e.preventDefault();
       const level = { stars: Number(stars.value) || 4.5, bpm: Number(bpm.value) || 180 };
+      if (level.stars < LOW_NEED && state.lowParts?.length) db = await loadDb(true); // mapas de principiantes
       const weak = [{ id: sel.value, weight: 1, count: 1, findings: [] }];
       const filtered = Object.keys(skillFilters).length > 0;
       $('#k-result').innerHTML = (!skillMods && level.stars < LOW ? startHint() : '') + recSections(recs(db, weak, level, [], false, filtered ? skillFilterOk : null, skillMods, true), t('Para practicar'), t('un poco más fácil que tu nivel: así se entrena mejor'),
@@ -2433,7 +2527,7 @@
   async function renderPlan(fresh = false) {
     const box = $('#plan-box');
     if (!box) return;
-    if (fresh) planSetup = null;
+    if (fresh) { planSetup = null; helpButton('#sub-plan > h2', 'plan'); if (!guideSeen('plan')) setTimeout(() => showGuide('plan'), 400); }
     if (!plan || planSetup) return renderPlanSetup();
     box.innerHTML = `<div class="muted" style="font-weight:700;margin:4px 0 12px">${t('Cargando la base de mapas…')}</div>${skeletonCards(4)}`;
     const db = await loadDb();
@@ -2554,7 +2648,7 @@
       readLevel();
       const go = $('#planGo');
       go.disabled = true; go.textContent = t('Cargando la base de mapas…');
-      const db = await loadDb();
+      const db = await loadDb(S.stars < LOW_NEED || autoLow());
       plan = buildPlan(db, S.picked.slice(0, PLAN_MAX), Object.fromEntries(S.picked.filter((id) => S.why[id]).map((id) => [id, S.why[id]])), { stars: S.stars, bpm: S.bpm, mods: S.mods }, S.size);
       savePlan();
       planSetup = null;
@@ -2606,7 +2700,7 @@
     if (!box) return;
     if (fresh) startShown = START_PAGE;
     if (!state.db) box.innerHTML = `<div class="muted" style="font-weight:700;margin:4px 0 12px">${t('Cargando la base de mapas…')}</div>${skeletonCards(4)}`;
-    const db = await loadDb();
+    const db = await loadDb(true);
     if (!startSt) {
       // Primera vez: arranca en el escalón de tu nivel, si ya analizaste algo.
       let lv = null;
@@ -2662,6 +2756,7 @@
     if (!m || similarState.refs.some((r) => r.md5 === m.md5)) return renderSimilar();
     similarState.refs.push(m);
     if (similarState.refs.length === 1 && !similarState.filters.stars) autoStars();
+    if (m.stars < LOW_NEED && state.lowParts?.length) loadLow().then(() => similarState.ready && renderSimilar()); // parecidos de principiantes
     if (similarState.ready) { renderFilters(); renderSimilar(); } else initSimilar();
   }
 
@@ -2809,7 +2904,7 @@
       const data = await r.json();
       if (!r.ok) throw new Error(err(data.error));
       localStorage.setItem('osu-coach-user', data.user.username);
-      const db = await loadDb();
+      const db = await loadDb(median(data.scores.slice(0, 20).map((s) => s.stars ?? 99)) < LOW_NEED || autoLow());
       // Huella de cada mapa del top (de la base, o se calcula en el momento)
       const scores = data.scores;
       for (const s of scores) s.map = db.byId.get(s.beatmapId) ?? db.byMd5.get(s.md5);

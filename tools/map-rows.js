@@ -1,3 +1,4 @@
+import { toCols, partRows } from '../src/partRows.js';
 // Formato compacto de la base publicada (data/maps.json): una fila por mapa, columnas fijas.
 // Lo usan tools/export-site.js (desde cache/) y tools/update-maps.js (la actualización automática).
 // La página lo lee con decodeMaps (web/src/lib.js), por nombre de columna.
@@ -28,26 +29,36 @@ export function toRow(m, p, stars) {
 export const makeData = (rows, tagNames = null, range = null) => ({ version: 1, generated: new Date().toISOString(), fields: FIELDS, style: STYLE, ...(range && { range }), ...(tagNames && { tagNames }), maps: rows });
 
 // Cloudflare no sube archivos de más de 25 MB: la base va partida. data/maps.json trae las columnas y los
-// mapas más jugados; `more` lista los demás archivos (data/maps-2.json…), cada uno { maps: [...] }.
-// Las versiones viejas de la app solo leen data/maps.json: igual andan, con los mapas más jugados.
-export const PART = 50000;
-export function splitData(data) {
-  const pc = FIELDS.indexOf('playcount');
-  const maps = [...data.maps].sort((a, b) => (b[pc] ?? 0) - (a[pc] ?? 0));
-  const chunks = [];
-  for (let i = 0; i < maps.length; i += PART) chunks.push(maps.slice(i, i + PART));
-  if (!chunks.length) chunks.push([]);
-  const more = chunks.slice(1).map((_, i) => `data/maps-${i + 2}.json`);
+// mapas más jugados; `more` lista los demás archivos (data/maps-2.json…).
+// Los mapas de principiantes (menos de 3.5★) van en partes aparte, al final de `more`, y `low` dice cuáles son:
+// la página nueva los baja solo cuando hacen falta; las versiones viejas bajan todo `more` y andan igual.
+// columnar: partes por columnas (formato 2, src/partRows.js), que pesan bastante menos. Solo la entiende la
+// página nueva: la actualización automática lo usa recién cuando la página publicada ya lo sabe leer.
+export const PART = 50000, LOW_STARS = 3.5;
+export function splitData(data, columnar = false) {
+  const pc = FIELDS.indexOf('playcount'), st = FIELDS.indexOf('stars');
+  const byPlays = (a, b) => (b[pc] ?? 0) - (a[pc] ?? 0);
+  const chunk = (list) => { const c = []; for (let i = 0; i < list.length; i += PART) c.push(list.slice(i, i + PART)); return c; };
+  const main = chunk(data.maps.filter((r) => !(r[st] < LOW_STARS)).sort(byPlays)), low = chunk(data.maps.filter((r) => r[st] < LOW_STARS).sort(byPlays));
+  if (!main.length) main.push([]);
+  const enc = (rows) => (columnar ? toCols(rows, FIELDS, STYLE) : { maps: rows });
+  const rest = [...main.slice(1), ...low];
+  const names = rest.map((_, i) => `data/maps-${i + 2}.json`), lowNames = names.slice(main.length - 1);
+  const { maps, ...meta } = data;
   return [
-    ['data/maps.json', JSON.stringify({ ...data, maps: chunks[0], ...(more.length && { more }) })],
-    ...more.map((p, i) => [p, JSON.stringify({ maps: chunks[i + 1] })]),
+    ['data/maps.json', JSON.stringify({ ...meta, fields: FIELDS, style: STYLE, ...enc(main[0]), ...(names.length && { more: names }), ...(lowNames.length && { low: lowNames }) })],
+    ...rest.map((rows, i) => [names[i], JSON.stringify(enc(rows))]),
   ];
 }
-// Baja la base publicada entera (todas sus partes) y la junta en un solo objeto. get(path) → objeto JSON.
+// Baja la base publicada entera (todas sus partes, en cualquier formato) y la junta en un solo objeto con filas.
+// get(path) → objeto JSON.
 export async function loadParts(get) {
   const data = await get('data/maps.json');
-  for (const p of data.more ?? []) data.maps.push(...(await get(p)).maps);
-  delete data.more;
+  const F = data.fields;
+  data.maps = partRows(data, F);
+  delete data.cols; delete data.n;
+  for (const p of data.more ?? []) data.maps.push(...partRows(await get(p), F));
+  delete data.more; delete data.low;
   return data;
 }
 

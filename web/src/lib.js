@@ -7,6 +7,7 @@ import { recommend, collectWeaknesses, playerLevel, buildPercentiles, FOCUS } fr
 import { buildScales, averageVector, findSimilar, traits, featureMeans } from '../../src/similar.js';
 import { mapPp, scorePp } from '../../src/pp.js';
 import { fingerprint } from '../../src/fingerprint.js';
+export { partRows } from '../../src/partRows.js';
 
 // Huella + pp de un mapa a partir del .osu (para mapas que no están en la base).
 export function mapInfoFromOsu(osuText, extra = {}) {

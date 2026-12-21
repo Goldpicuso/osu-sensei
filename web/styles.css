@@ -132,6 +132,88 @@ footer #osuDir { margin-top: 6px; }
 .sk-foot { color: var(--dim); font-size: 12px; font-weight: 600; margin: 14px 0 0; }
 .linkbtn { border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; text-decoration: underline; cursor: pointer; }
 .mylv { margin: 16px 0 0; font-weight: 700; color: var(--muted); }
+/* guías (ventana con pasos) y botón "?" */
+.guide-bg { position: fixed; inset: 0; z-index: 90; background: #0009; display: grid; place-items: center; padding: 20px; animation: viewIn .2s var(--ease) both; }
+.guide { position: relative; width: min(460px, 100%); background: var(--panel); border: 1px solid #ff66aa55; border-radius: var(--radius); padding: 26px 26px 20px; text-align: center; box-shadow: 0 24px 60px #000c; animation: popIn .25s var(--ease) both; }
+.guide .x { position: absolute; top: 10px; right: 12px; border: 0; background: none; color: var(--dim); font-size: 16px; cursor: pointer; }
+.guide .x:hover { color: var(--text); }
+/* escenas animadas de las guías: el estado normal es el final (así se ven quietas con modo liviano) */
+.gscene { height: 168px; margin: -4px -6px 4px; border-radius: 12px; background: radial-gradient(circle at 50% 30%, #ff66aa18, transparent 70%), var(--card); border: 1px solid var(--line); overflow: hidden; display: grid; place-items: center; }
+.gs { position: relative; width: 340px; height: 150px; text-align: left; font-size: 11px; font-weight: 800; }
+.gs-cur { position: absolute; width: 20px; height: 20px; left: 0; top: 0; opacity: 0; filter: drop-shadow(0 2px 3px #000a); pointer-events: none; }
+/* 1) la semana */
+.gs-week { display: flex; gap: 8px; justify-content: center; align-items: center; }
+.gs-week .d { width: 58px; height: 92px; border-radius: 12px; background: var(--card-hi); border: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; animation: gsIn 4.8s var(--ease) infinite both; animation-delay: calc(var(--i) * .18s); }
+.gs-week .d small { color: var(--dim); font-size: 9px; }
+.gs-week .d span { font-size: 22px; }
+.gs-week .d i { width: 34px; height: 5px; border-radius: 3px; background: var(--pink); opacity: .7; }
+@keyframes gsIn { 0% { opacity: 0; transform: translateY(16px) scale(.9); } 14%, 86% { opacity: 1; transform: none; } 100% { opacity: 0; transform: translateY(-6px); } }
+/* 2) armar el plan: el cursor toca dos habilidades, HD y el botón */
+.gs-setup .c { position: absolute; top: 14px; width: 74px; height: 28px; border-radius: 99px; display: grid; place-items: center; background: var(--card-hi); border: 1px solid var(--line); color: var(--muted); }
+.gs-setup .c0 { left: 6px; } .gs-setup .c1 { left: 88px; } .gs-setup .c2 { left: 170px; } .gs-setup .c3 { left: 252px; }
+.gs-setup .mods .c { top: 58px; width: 48px; } .gs-setup .m0 { left: 6px; } .gs-setup .m1 { left: 60px; } .gs-setup .m2 { left: 114px; }
+.gs-setup .lv { position: absolute; top: 64px; left: 190px; color: var(--muted); }
+.gs-setup .c0, .gs-setup .c1, .gs-setup .m0 { background: var(--pink-soft); border-color: var(--pink); color: var(--pink); }
+.gs-setup .c0 { animation: gsOn1 5s infinite; } .gs-setup .c1 { animation: gsOn2 5s infinite; } .gs-setup .m0 { animation: gsOn3 5s infinite; }
+@keyframes gsOn1 { 0%, 19% { background: var(--card-hi); border-color: var(--line); color: var(--muted); } 21%, 94% { background: var(--pink-soft); border-color: var(--pink); color: var(--pink); } }
+@keyframes gsOn2 { 0%, 37% { background: var(--card-hi); border-color: var(--line); color: var(--muted); } 39%, 94% { background: var(--pink-soft); border-color: var(--pink); color: var(--pink); } }
+@keyframes gsOn3 { 0%, 54% { background: var(--card-hi); border-color: var(--line); color: var(--muted); } 56%, 94% { background: var(--pink-soft); border-color: var(--pink); color: var(--pink); } }
+.gs-setup .go { position: absolute; left: 6px; right: 6px; top: 104px; height: 32px; border-radius: 10px; background: var(--pink); color: #fff; display: grid; place-items: center; font-size: 12px; animation: gsPress 5s infinite; }
+@keyframes gsPress { 0%, 72% { transform: none; box-shadow: none; } 75% { transform: scale(.96); } 78%, 92% { transform: none; box-shadow: 0 0 0 6px #ff66aa33; } 100% { box-shadow: none; } }
+.gs-setup .gs-cur { animation: gsCur1 5s var(--ease) infinite; }
+@keyframes gsCur1 {
+  0% { opacity: 0; transform: translate(300px, 130px); }
+  6% { opacity: 1; transform: translate(300px, 130px); }
+  17% { transform: translate(38px, 26px); } 20% { transform: translate(38px, 26px) scale(.8); } 23% { transform: translate(38px, 26px); }
+  35% { transform: translate(120px, 26px); } 38% { transform: translate(120px, 26px) scale(.8); } 41% { transform: translate(120px, 26px); }
+  52% { transform: translate(26px, 70px); } 55% { transform: translate(26px, 70px) scale(.8); } 58% { transform: translate(26px, 70px); }
+  71% { transform: translate(170px, 118px); } 74% { transform: translate(170px, 118px) scale(.8); } 77%, 90% { opacity: 1; transform: translate(170px, 118px); }
+  100% { opacity: 0; transform: translate(170px, 118px); }
+}
+/* 3) jugar: se tildan los tres mapas */
+.gs-play { display: flex; flex-direction: column; justify-content: center; gap: 8px; }
+.gs-play .row { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 8px; border-radius: 10px; background: var(--card-hi); border: 1px solid var(--line); }
+.gs-play .ck { width: 18px; height: 18px; border-radius: 5px; border: 2px solid var(--muted); display: grid; place-items: center; flex: none; }
+.gs-play .ck b { color: #fff; font-size: 12px; line-height: 1; }
+.gs-play .r0 .ck { animation: gsCk1 5s infinite; } .gs-play .r1 .ck { animation: gsCk2 5s infinite; } .gs-play .r2 .ck { animation: gsCk3 5s infinite; }
+.gs-play .ck { background: var(--ok); border-color: var(--ok); }
+@keyframes gsCk1 { 0%, 22% { background: none; border-color: var(--muted); transform: none; } 25% { background: var(--ok); border-color: var(--ok); transform: scale(1.35); } 29%, 94% { background: var(--ok); border-color: var(--ok); transform: none; } }
+@keyframes gsCk2 { 0%, 45% { background: none; border-color: var(--muted); transform: none; } 48% { background: var(--ok); border-color: var(--ok); transform: scale(1.35); } 52%, 94% { background: var(--ok); border-color: var(--ok); transform: none; } }
+@keyframes gsCk3 { 0%, 68% { background: none; border-color: var(--muted); transform: none; } 71% { background: var(--ok); border-color: var(--ok); transform: scale(1.35); } 75%, 94% { background: var(--ok); border-color: var(--ok); transform: none; } }
+.gs-play .cv { width: 30px; height: 24px; border-radius: 6px; flex: none; opacity: .85; }
+.gs-play .tx, .gs-prog .tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.gs-play .tx i, .gs-prog .tx i { height: 5px; border-radius: 3px; background: var(--line); }
+.gs-play .tx i:last-child, .gs-prog .tx i:last-child { width: 60%; }
+.gs-play .tg { flex: none; width: 74px; text-align: center; font-size: 9px; letter-spacing: .05em; text-transform: uppercase; padding: 2px 6px; border-radius: 5px; background: #ffffff10; }
+.gs-play .tg-warm { color: var(--great); } .gs-play .tg-focus { color: var(--pink); } .gs-play .tg-push { color: var(--meh); }
+.gs-play .star { flex: none; font-size: 10px; padding: 2px 7px; }
+/* 4) ver si mejorás: analizar, el resumen y la barra de nivel que sube */
+.gs-prog .card { position: absolute; left: 6px; right: 6px; top: 6px; height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-radius: 10px; background: var(--card-hi); border: 1px solid var(--line); }
+.gs-prog .card .cv { width: 30px; height: 26px; border-radius: 6px; background: #ff66aa; opacity: .85; flex: none; }
+.gs-prog .an { padding: 4px 9px; border-radius: 99px; border: 1px dashed var(--line); color: var(--muted); animation: gsPress 5s infinite; animation-delay: -2.3s; }
+.gs-prog .res { position: absolute; left: 6px; right: 6px; top: 54px; padding: 8px 10px; border-radius: 10px; background: var(--card-hi); color: var(--muted); animation: gsPop 5s var(--ease) infinite; }
+.gs-prog .res b { color: var(--pink); font-size: 13px; } .gs-prog .res span { color: var(--meh); }
+@keyframes gsPop { 0%, 30% { opacity: 0; transform: translateY(-6px) scale(.96); } 36%, 92% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+.gs-prog .lvl { position: absolute; left: 6px; right: 6px; top: 104px; display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.gs-prog .lvl .bar { flex: 1; height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.gs-prog .lvl .bar i { display: block; height: 100%; width: 74%; border-radius: 4px; background: linear-gradient(90deg, var(--pink), #c94bff); animation: gsBar 5s var(--ease) infinite; }
+.gs-prog .lvl b { color: var(--ok); animation: gsPop 5s infinite; animation-delay: .9s; }
+@keyframes gsBar { 0%, 50% { width: 58%; } 68%, 94% { width: 74%; } 100% { width: 58%; } }
+.gs-prog .gs-cur { animation: gsCur2 5s var(--ease) infinite; }
+@keyframes gsCur2 { 0% { opacity: 0; transform: translate(200px, 120px); } 8% { opacity: 1; } 22% { transform: translate(306px, 30px); } 25% { transform: translate(306px, 30px) scale(.8); } 28%, 88% { opacity: 1; transform: translate(306px, 30px); } 100% { opacity: 0; transform: translate(306px, 30px); } }
+@media (prefers-reduced-motion: reduce) { .gs-cur { display: none; } }
+html.lite .gs-cur { display: none; }
+.guide-n { display: block; margin-top: 10px; color: var(--dim); font-weight: 800; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+.guide h3 { margin: 6px 0 8px; font-size: 20px; }
+.guide p { margin: 0; color: var(--muted); font-weight: 600; line-height: 1.5; min-height: 66px; }
+.guide-dots { display: flex; gap: 6px; justify-content: center; margin: 16px 0; }
+.guide-dots i { width: 8px; height: 8px; border-radius: 50%; background: var(--line); transition: background .2s, transform .2s; }
+.guide-dots i.on { background: var(--pink); transform: scale(1.25); }
+.guide-b { display: flex; align-items: center; gap: 8px; }
+.guide-b span { flex: 1; }
+.guide-b .linkbtn { padding: 6px 4px; border: 0; background: none; }
+.helpbtn { margin-left: 10px; width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--line); background: var(--card-hi); color: var(--muted); font: 900 13px Nunito, sans-serif; cursor: pointer; vertical-align: middle; }
+.helpbtn:hover { color: #fff; background: var(--pink); border-color: var(--pink); }
 /* novedades de la versión */
 .news { position: fixed; right: 20px; bottom: 20px; z-index: 60; width: min(420px, calc(100vw - 40px)); background: var(--panel); border: 1px solid #ff66aa55; border-radius: var(--radius); padding: 18px 20px; box-shadow: 0 18px 50px #000b; animation: popIn .25s var(--ease) both; }
 .news h3 { margin: 0 24px 10px 0; font-size: 18px; }

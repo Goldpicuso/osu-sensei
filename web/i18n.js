@@ -4,6 +4,20 @@
 // Los {nombres} se reemplazan por valores: lo que venga de afuera tiene que pasar antes por esc().
 (function () {
   const EN = {
+    'Qué es': 'What it is',
+    'Una semana de práctica: 5 sesiones cortas con mapas elegidos para lo que más te cuesta.': 'A week of practice: 5 short sessions with maps picked for what you struggle with most.',
+    'Armarlo': 'Setting it up',
+    'Elegí hasta 3 cosas para practicar (si analizaste replays, te las propongo yo), tu nivel, los mods si querés y cuántos mapas por sesión.': 'Pick up to 3 things to practice (if you analyzed replays, I suggest them), your level, mods if you like, and how many maps per session.',
+    'Jugarlo': 'Playing it',
+    'Cada sesión trae un mapa para calentar, los del foco del día y un desafío un poco más difícil. Jugalos en orden y tildá cada uno al terminarlo, aunque no lo pases.': 'Each session has a warm-up map, the maps for the day\'s focus and a slightly harder challenge. Play them in order and tick each one when you finish it, even if you don\'t pass it.',
+    'Ver si mejorás': 'Seeing if you improve',
+    'Tocá 🔍 analizar en cada mapa (o anotá el intento a mano). Arriba vas a ver el informe de la semana, y tu nivel por habilidad se ajusta solo.': 'Tap 🔍 analyze on each map (or log the attempt by hand). At the top you\'ll see the week\'s report, and your level by skill adjusts itself.',
+    'Paso {a} de {b}': 'Step {a} of {b}',
+    'Saltar': 'Skip',
+    'Anterior': 'Back',
+    'Siguiente': 'Next',
+    '¡Listo!': 'Done!',
+    'Cómo funciona': 'How it works',
     'Todavía estoy sumando las estrellas con HR de cada mapa ({p}% listo): por unos días vas a ver menos mapas con HR.': 'I\'m still adding each map\'s HR star rating ({p}% done): for a few days you\'ll see fewer maps with HR.',
     'Novedades de osu!sensei {v}': 'What\'s new in osu!sensei {v}',
     'Ver tu nivel': 'See your level',
@@ -819,6 +833,20 @@
   };
   // Русский перевод. Ключи — те же испанские строки, что и в EN.
   const RU = {
+    "Qué es": "Что это",
+    "Una semana de práctica: 5 sesiones cortas con mapas elegidos para lo que más te cuesta.": "Неделя тренировок: 5 коротких сессий с картами под то, что вам труднее всего.",
+    "Armarlo": "Как составить",
+    "Elegí hasta 3 cosas para practicar (si analizaste replays, te las propongo yo), tu nivel, los mods si querés y cuántos mapas por sesión.": "Выберите до 3 вещей для тренировки (если вы анализировали реплеи, я их предложу), свой уровень, моды по желанию и сколько карт за сессию.",
+    "Jugarlo": "Как играть",
+    "Cada sesión trae un mapa para calentar, los del foco del día y un desafío un poco más difícil. Jugalos en orden y tildá cada uno al terminarlo, aunque no lo pases.": "В каждой сессии есть карта для разминки, карты на тему дня и чуть более сложный вызов. Играйте по порядку и отмечайте каждую, когда закончите, даже если не прошли.",
+    "Ver si mejorás": "Видеть прогресс",
+    "Tocá 🔍 analizar en cada mapa (o anotá el intento a mano). Arriba vas a ver el informe de la semana, y tu nivel por habilidad se ajusta solo.": "Нажмите 🔍 анализ у каждой карты (или запишите попытку вручную). Вверху будет отчёт за неделю, а уровень по навыкам подстроится сам.",
+    "Paso {a} de {b}": "Шаг {a} из {b}",
+    "Saltar": "Пропустить",
+    "Anterior": "Назад",
+    "Siguiente": "Далее",
+    "¡Listo!": "Готово!",
+    "Cómo funciona": "Как это работает",
     "Todavía estoy sumando las estrellas con HR de cada mapa ({p}% listo): por unos días vas a ver menos mapas con HR.": "Я ещё добавляю звёзды с HR для каждой карты (готово {p}%): несколько дней карт с HR будет меньше.",
     "Novedades de osu!sensei {v}": "Что нового в osu!sensei {v}",
     "Ver tu nivel": "Ваш уровень",

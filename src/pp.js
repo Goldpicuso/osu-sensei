@@ -5,13 +5,13 @@ import * as rosu from 'rosu-pp-js';
 
 const round = (n) => Math.round(n);
 
-// Devuelve { nm: { stars, ss, 98, 95 }, dt: { stars, ss, 98 }, hr: { stars, ss } }
+// Devuelve { nm: { stars, ss, 98, 95 }, dt: { stars, ss, 98 }, hr: { stars, ss }, hrdt: { stars, ss } }
 export function mapPp(osuText) {
   const map = new rosu.Beatmap(osuText);
   try {
     if (map.mode !== 0) return null;
     const out = {};
-    for (const [key, mods, accs] of [['nm', 0, [100, 98, 95]], ['dt', 'DT', [100, 98]], ['hr', 'HR', [100]]]) {
+    for (const [key, mods, accs] of [['nm', 0, [100, 98, 95]], ['dt', 'DT', [100, 98]], ['hr', 'HR', [100]], ['hrdt', 'HRDT', [100]]]) {
       const diff = new rosu.Difficulty({ mods }).calculate(map);
       const r = { stars: Math.round(diff.stars * 100) / 100 };
       for (const acc of accs) {

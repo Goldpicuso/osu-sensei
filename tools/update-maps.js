@@ -9,7 +9,7 @@
 //      Saca los qualified/pending que se fueron a graveyard y actualiza el estado de los que cambiaron.
 //   4) Deja todo en dist/ listo para `npx wrangler deploy`. Si no cambió nada, avisa (changed=false).
 //
-//   3c) Completa de a poco las estrellas y el pp con HR de los mapas que no los tienen (las bases viejas no los
+//   3c) Completa de a poco las estrellas y el pp con HR y con HR+DT de los mapas que no los tienen (las bases viejas no los
 //      guardaban): baja su .osu y recalcula el pp. Hasta --max-hr por corrida, los más jugados primero.
 //
 //   3b) Pide los tags de osu! (votados por jugadores) de a poco: primero los sets que nunca se pidieron,
@@ -130,16 +130,16 @@ for (const meta of batch) {
   if ((added + fails) % 200 === 0) console.log(`  ${added + fails}/${batch.length} · ${Math.round((Date.now() - t0) / 60000)} min`);
 }
 
-// ---------- 3c) estrellas y pp con HR para los mapas que no los tienen ----------
-const PP_HR = 7; // posición de "★ con HR" en la columna pp (ver toRow en map-rows.js)
-const hrTodo = [...rows.values()].filter((r) => r[col.pp] && r[col.pp][PP_HR] == null && !VOLATILE.has(r[col.status]))
-  .sort((a, b) => (b[col.playcount] ?? 0) - (a[col.playcount] ?? 0));
+// ---------- 3c) estrellas y pp con HR y con HR+DT para los mapas que no los tienen ----------
+const PP_HR = 7, PP_HRDT = 9; // posición de "★ con HR" y "★ con HR+DT" en la columna pp (ver toRow en map-rows.js)
+const hrTodo = [...rows.values()].filter((r) => r[col.pp] && r[col.pp][PP_HRDT] == null && !VOLATILE.has(r[col.status]))
+  .sort((a, b) => (a[col.pp][PP_HR] != null) - (b[col.pp][PP_HR] != null) || (b[col.playcount] ?? 0) - (a[col.playcount] ?? 0)); // primero los que no tienen ni HR
 let hrAdded = 0, hrFails = 0;
 for (const row of hrTodo.slice(0, MAX_HR)) {
   try {
     const { text } = await downloadOsuMd5(row[col.beatmapId]);
     const p = mapPp(text);
-    if (!p?.hr) throw new Error('sin pp con HR');
+    if (!p?.hr || !p.hrdt) throw new Error('sin pp con HR');
     row[col.pp] = toRow({ style: {} }, p)[col.pp];
     hrAdded++;
   } catch (e) { hrFails++; if (hrFails <= 20) console.log(`  HR: error en ${row[col.beatmapId]}: ${e.message}`); }

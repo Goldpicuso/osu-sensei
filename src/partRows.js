@@ -3,7 +3,7 @@
 //   2) { n, cols: { campo: [valor del mapa 0, del 1…] } }: por columnas. Valores parecidos quedan juntos y se
 //      comprime mucho mejor (la página baja bastante menos). style y pp van también por columnas.
 // Esto lo usan la página (web/src/lib.js) y las herramientas (tools/map-rows.js).
-export const PP_LEN = 9; // [SS, 98%, 95%, SS DT, 98% DT, ★, ★ DT, ★ HR, SS HR]
+export const PP_LEN = 11; // [SS, 98%, 95%, SS DT, 98% DT, ★, ★ DT, ★ HR, SS HR, ★ HRDT, SS HRDT]
 
 export function toCols(rows, fields, styleKeys) {
   const cols = {};

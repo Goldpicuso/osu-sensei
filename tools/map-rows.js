@@ -16,8 +16,9 @@ export function toRow(m, p, stars) {
     r2(stars ?? p?.nm?.stars ?? m.stars), r2(m.bpm), m.length, r2(m.ar), r2(m.cs), r2(m.od), r2(m.hp),
     m.rankedDate?.slice(0, 10) ?? null, m.playcount ?? 0,
     STYLE.map((k) => r3(m.style[k] ?? 0)),
-    // pp: [SS, 98%, 95%, SS con DT, 98% con DT, ★, ★ con DT, ★ con HR, SS con HR] (las bases viejas no traen los de HR)
-    p ? [p.nm?.ss, p.nm?.[98], p.nm?.[95], p.dt?.ss, p.dt?.[98], p.nm?.stars, p.dt?.stars, p.hr?.stars ?? null, p.hr?.ss ?? null] : null,
+    // pp: [SS, 98%, 95%, SS con DT, 98% con DT, ★, ★ con DT, ★ con HR, SS con HR, ★ con HR+DT, SS con HR+DT]
+    // (las bases viejas no traen los últimos; lo nuevo va siempre al final, así las apps viejas la leen igual)
+    p ? [p.nm?.ss, p.nm?.[98], p.nm?.[95], p.dt?.ss, p.dt?.[98], p.nm?.stars, p.dt?.stars, p.hr?.stars ?? null, p.hr?.ss ?? null, p.hrdt?.stars ?? null, p.hrdt?.ss ?? null] : null,
     m.status ?? 'ranked',
     m.tags ?? null,
   ];

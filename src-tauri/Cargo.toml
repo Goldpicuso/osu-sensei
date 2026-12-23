@@ -1,6 +1,6 @@
 [package]
 name = "osu-coach"
-version = "0.8.4"
+version = "0.9.0"
 description = "osu!sensei — analizá tus replays y encontrá mapas para practicar"
 authors = ["GoldPicuso"]
 edition = "2021"
@@ -17,6 +17,12 @@ ureq = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-updater = "2"
+
+# Segundo plano: ícono al lado del reloj, una sola ventana y aviso de descanso
+[target.'cfg(windows)'.dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
+tauri-winrt-notification = "0.7"
 
 # md5 de miles de mapas: las librerías optimizadas también mientras se programa
 [profile.dev.package."*"]

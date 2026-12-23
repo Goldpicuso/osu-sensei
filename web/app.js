@@ -29,7 +29,7 @@
     return many;
   };
   const playsLabel = (n) => (window.I18N.lang === 'ru' ? `${n} ${ruPlural(n, 'плей', 'плея', 'плеев')}` : `${n} plays`);
-  const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.round(s) % 60).padStart(2, '0')}`;
+  const mmss = (x, s = Math.round(x)) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   const cover = (set, kind = 'cover') => (set ? `https://assets.ppy.sh/beatmaps/${set}/covers/${kind}.jpg` : '');
   // Descargas desde un espejo (osu.direct): no hace falta iniciar sesión en osu! y tiene también qualified/pending.
   const mirror = (setId) => `https://osu.direct/api/d/${setId}`;
@@ -112,7 +112,7 @@
   async function checkLocal() {
     try {
       const j = await (await fetch(apiUrl('status'))).json();
-      state.local = !!j.local; state.desktop = !!j.desktop; state.osuDir = j.osuDir ?? null; state.lazerDir = j.lazerDir ?? null; state.online = true;
+      state.local = !!j.local; state.desktop = !!j.desktop; state.onClose = j.onClose ?? null; state.osuDir = j.osuDir ?? null; state.lazerDir = j.lazerDir ?? null; state.online = true;
     } catch { state.local = false; state.desktop = false; state.online = false; }
   }
 
@@ -147,8 +147,11 @@
       ranked = L.decodeMaps(maps);
       tagNames = maps.tagNames ?? {}; // tags de osu! votados por jugadores (si la base ya los tiene)
       if (state.desktop) { // marca los mapas que ya tenés en tu carpeta Songs
-        state.ownedMd5 = new Set((await (await fetch(apiUrl('owned'))).json()).md5s);
-        for (const m of ranked) m.owned = state.ownedMd5.has(m.md5);
+        // La primera vez la app tarda minutos en revisar Songs: se espera un poco y, si no llegó, se marcan después.
+        const own = fetch(apiUrl('owned')).then((r) => r.json()).then((j) => { state.ownedMd5 = new Set(j.md5s); }).catch(() => {});
+        await Promise.race([own, new Promise((r) => setTimeout(r, 3000))]);
+        if (state.ownedMd5) for (const m of ranked) m.owned = state.ownedMd5.has(m.md5);
+        else own.then(() => { if (state.ownedMd5 && state.db) for (const m of state.db.all) if ((m.owned = state.ownedMd5.has(m.md5))) state.db.owned.add(m.md5); });
       }
     }
     return buildDb(ranked, localOnly, tagNames);
@@ -215,7 +218,11 @@
     $$('.view').forEach((v) => (v.hidden = v.id !== `view-${tab}`));
     $$('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
     if (tab === 'mapas') { initSimilar(); renderNewWeek(); renderSkillLv(); }
-    if (tab === 'perfil') renderProgress();
+    if (tab === 'perfil') {
+      const p = (location.hash.match(/#\/perfil\/(\w+)/) || [])[1];
+      psub = PSUBS.includes(p) ? p : 'resumen';
+      renderMine(); renderProgress();
+    }
     if (tab === 'descargas') renderPack();
     if (tab === 'pack') renderShared();
     if (tab !== 'analizar') state.viewer?.pause();
@@ -307,13 +314,14 @@
 
   // ---------- novedades: una tarjeta que aparece una sola vez por versión ----------
   // Para la próxima versión: cambiá NEWS_V y la lista NEWS (y sus traducciones).
-  const NEWS_V = '0.8', NEWS_KEY = 'osu-coach-news';
+  const NEWS_V = '0.9', NEWS_KEY = 'osu-coach-news';
   const NEWS = [
-    ['🎯', 'Tu nivel por habilidad: cada habilidad con sus propias estrellas, arriba de Mapas. Sale de tu top de osu! y se ajusta solo.'],
-    ['🎭', 'HD, HR y DT/NC en Mapas, Parecidos y el Plan de práctica.'],
-    ['🔍', 'Analizá tus replays desde el Plan: un botón en cada mapa.'],
-    ['📈', 'Aim y ritmo en Analizar (dónde golpeás, temprano o tarde, tus streams), y lo que te pasa siempre va aparte.'],
-    ['💾', 'Abajo de todo: exportar tus datos y modo liviano.'],
+    ['🎯', 'Snipe: marcá un mapa que no te sale, ponele un objetivo y mirá tus tries hasta lograrlo.'],
+    ['🕒', 'Sesiones: cómo venís jugando, tus hábitos y cuándo conviene descansar.'],
+    ['❤️', 'Favoritos y colecciones: guardá mapas, compartilos por link o traé los de osu! stable.'],
+    ['🔥', 'Entrá en calor: 3 minutos y medio de manos, hombros y foco antes de jugar.'],
+    ['⚡', 'Tu velocidad en BPM, separada por estilo.'],
+    ['💻', 'En la app de Windows: al cerrarla puede quedar en segundo plano y seguir anotando tus partidas.'],
   ];
   function showNews() {
     let seen = null;
@@ -323,7 +331,7 @@
       <button class="x" title="${t('Cerrar')}">✕</button>
       <h3 id="newsH">${t('Novedades de osu!sensei {v}', { v: NEWS_V })}</h3>
       <ul>${NEWS.map(([i, x]) => `<li><span>${i}</span>${t(x)}</li>`).join('')}</ul>
-      <div class="news-b"><a class="btn pri" href="#/habilidad" data-newsgo>${t('Ver tu nivel')}</a><button class="btn" data-newsok>${t('Entendido')}</button></div>
+      <div class="news-b"><a class="btn pri" href="#/perfil" data-newsgo>${t('Ver mi perfil')}</a><button class="btn" data-newsok>${t('Entendido')}</button></div>
     </div>`);
     const box = $('#news'), close = () => box.remove();
     $('.x', box).onclick = close; $('[data-newsok]', box).onclick = close; $('[data-newsgo]', box).onclick = close;
@@ -388,6 +396,85 @@
     };
     draw();
   }
+  // ---------- entrada en calor: 8 ejercicios suaves con contador y, al final, foco y postura ----------
+  // Pasa sola de uno a otro, así no hace falta tocar nada con las manos ocupadas.
+  const WARM_KEY = 'osu-coach-warm', WARM_S = 25, WARM_FRESH = 2 * 36e5; // WARM_KEY: cuándo la terminaste por última vez
+  const WARM_VIDEO = 'https://www.youtube.com/watch?v=H6y0D_8kRoU';
+  const handArt = (cls) => `<g class="wh ${cls}"><rect x="68" y="88" width="64" height="62" rx="20"/>${[[76, 46], [92, 34], [108, 38], [124, 54]].map(([x, y], i) => `<line class="f f${i}" x1="${x}" y1="98" x2="${x}" y2="${y}"/>`).join('')}<line class="th" x1="76" y1="134" x2="76" y2="97"/></g>`;
+  // La misma mano de costado: los tres huesitos del dedo doblan uno dentro del otro.
+  const sideArt = (cls) => `<g class="${cls}"><line class="arm" x1="101" y1="200" x2="101" y2="150"/><rect x="88" y="88" width="27" height="68" rx="13"/><g class="j1"><line x1="101" y1="96" x2="101" y2="70"/><g class="j2"><line x1="101" y1="70" x2="101" y2="50"/><g class="j3"><line class="nail" x1="101" y1="50" x2="101" y2="34"/></g></g></g><line class="ths" x1="96" y1="138" x2="74" y2="116"/></g>`;
+  const WARM = [
+    ['Abrí y cerrá las manos', 'Cerrá el puño suave y después estirá bien los dedos. Con las dos manos, despacio.', false, () => handArt('w-open'), () => sideArt('s-open')],
+    ['El pulgar con cada dedo', 'Tocá con el pulgar la punta de cada dedo, de ida y de vuelta. Con las dos manos.', false, () => handArt('w-tap')],
+    ['Solo las puntas (Tip Clenches)', 'Separá bien los dedos y después cerralos usando solo las puntas, como un gancho. Con las dos manos, a buen ritmo y sin forzar.', false, () => `<g class="wh w-tips"><rect x="68" y="88" width="64" height="62" rx="20"/>${[[76, 46, 72, -16], [92, 34, 66, -5], [108, 38, 68, 6], [124, 54, 76, 17]].map(([x, y, m, a]) => `<g class="sp" style="--r:${a}deg;transform-origin:${x}px 98px"><line x1="${x}" y1="98" x2="${x}" y2="${m}"/><line class="tip" style="transform-origin:0 ${m}px" x1="${x}" y1="${m}" x2="${x}" y2="${y}"/></g>`).join('')}<line class="th" x1="76" y1="134" x2="76" y2="97"/></g>`, () => sideArt('s-tips')],
+    ['Dedos que caminan (Walker Extenders)', 'Con la mano cerrada, estirá el índice y andá cambiando: mayor, anular y meñique. El meñique ayuda a subir el anular. Buscá ritmo, sin forzar.', false, () => handArt('w-walk')],
+    ['Círculos con la muñeca', 'Girá la muñeca despacio, haciendo círculos grandes.', true, () => `<line class="arm" x1="100" y1="196" x2="100" y2="146"/>${handArt('w-wrist')}`],
+    ['Soltá los hombros', 'Subí los hombros, aguantá un segundo y dejalos caer. Respirá hondo.', false, () => '<path class="skin2" d="M86 70h28v50h-28z"/><g class="w-shrug"><path class="shirt" d="M22 240v-78q0-34 34-42l28-8q16 12 32 0l28 8q34 8 34 42v78z"/><path class="seam" d="M54 164v60M146 164v60"/></g><ellipse class="head" cx="100" cy="52" rx="25" ry="30"/><path class="cue" d="M12 124v-28m-8 8 8-8 8 8M188 124v-28m-8 8 8-8 8 8"/>'],
+    ['Estirá el antebrazo', 'Con el brazo al frente, llevá los dedos hacia abajo con la otra mano. Tiene que tirar apenas, nunca doler.', true, () => '<path class="shirt" d="M-6 40h50v56h-50z"/><path class="skin" d="M40 46 116 54q12 2 12 14t-12 14L40 90z"/><g class="w-bend"><path class="skin" d="M112 55q30-4 46 4l34 3q7 1 7 7t-7 7l-36 2q-20 6-44 4z"/><path class="seam" d="M126 72q14 4 26-3"/><g class="grip"><rect x="148" y="48" width="10" height="40" rx="5"/><rect x="159" y="46" width="10" height="43" rx="5"/><rect x="170" y="47" width="10" height="41" rx="5"/><rect x="181" y="50" width="9" height="35" rx="4.5"/></g></g><path class="cue" d="M192 104q-4 40-36 58m3-13-4 14 14 2"/>'],
+    ['Estiramiento final', 'Juntá las palmas frente al pecho y bajá las manos despacio, con los codos hacia afuera. Aguantá ahí y respirá hondo.', false, () => { const arm = '<line class="pf" x1="18" y1="158" x2="90" y2="114"/>', flip = 'transform="translate(200 0) scale(-1 1)"'; return `<path class="skin2" d="M88 60h24v46h-24z"/><path class="shirt" d="M26 210v-66q0-32 32-40l30-8q12 8 24 0l30 8q32 8 32 40v66z"/><path class="sleeve" d="M38 134 40 186M162 134 160 186"/><ellipse class="head" cx="100" cy="42" rx="23" ry="28"/><g transform="translate(27 72) scale(.73)">${arm}<g ${flip}>${arm}</g><g class="ph"><path class="skin" d="M100 42q-11 0-12 14l-5 36q-2 26 12 30h10q14-4 12-30l-5-36q-1-14-12-14z"/><path class="seam" d="M100 46v74"/></g></g>`; }],
+  ];
+  const WARM_FOCUS = ['Hombros sueltos y espalda apoyada', 'El lápiz o el mouse, sin apretar', 'La vista en los círculos, no en el cursor', 'Agua cerca y notificaciones apagadas'];
+  const warmFresh = () => Date.now() - (Number(localStorage.getItem(WARM_KEY)) || 0) < WARM_FRESH;
+  const warmInner = () => `${icon('flame')}<span><b>${warmFresh() ? t('Ya entraste en calor') : t('Entrá en calor')}</b><small>${t('3 minutos y medio de manos, hombros y foco')}</small></span><button type="button" class="btn${warmFresh() ? '' : ' pri'}" data-warm>${warmFresh() ? t('Hacerla de nuevo') : t('▶ Empezar')}</button>`;
+  // Botón de la barra de arriba: rosa si todavía no entraste en calor, apagado si ya está.
+  const warmNav = () => { const b = $('#navWarm'); b.innerHTML = `${icon('flame')}<span>${warmFresh() ? t('En calor') : t('Calentar')}</span>`; b.classList.toggle('ok', warmFresh()); b.title = warmFresh() ? t('Ya entraste en calor') : t('3 minutos y medio de manos, hombros y foco'); b.setAttribute('aria-label', t('Entrá en calor')); };
+  const warmRow = () => `<div class="warmrow">${warmInner()}</div>`;
+  // En el plan va solo en la sesión que te toca: la primera que no terminaste.
+  function warmPlace() {
+    const days = $$('#plan-box .planday'), next = days.find((d) => $('[data-plandone]:not(:checked)', d));
+    for (const d of days) { const r = $('.warmrow', d); if (r) r.hidden = d !== next; }
+  }
+  function showWarm() {
+    if ($('#guide')) return;
+    const back = document.activeElement, n = WARM.length;
+    let i = 0, left = WARM_S, last = Date.now(), on = true;
+    document.body.insertAdjacentHTML('beforeend', '<div id="guide" class="guide-bg"><div class="guide warm" role="dialog" aria-modal="true" aria-labelledby="guideH"></div></div>');
+    const bg = $('#guide'), box = $('.guide', bg);
+    const close = () => { clearInterval(timer); bg.remove(); document.removeEventListener('keydown', key); if (back?.isConnected) back.focus({ preventScroll: true }); };
+    const draw = () => {
+      left = WARM_S; last = Date.now(); on = true;
+      const end = i === n, [title, text, , art, side] = WARM[i] ?? ['Foco y postura', 'Diez segundos antes de jugar:'];
+      box.innerHTML = `<button class="x" data-g="close" title="${t('Cerrar')}" aria-label="${t('Cerrar')}">✕</button>
+        ${end ? '' : `<div class="wart${side ? ' two' : ''}">${[art, side].filter(Boolean).map((a, k) => `<figure><svg viewBox="${side ? '28 18 144 144' : '0 0 200 200'}" aria-hidden="true">${a()}</svg>${side ? `<figcaption>${k ? t('De costado') : t('De frente')}</figcaption>` : ''}</figure>`).join('')}</div>`}
+        <small class="guide-n">${t('Paso {a} de {b}', { a: i + 1, b: n + 1 })}</small>
+        <h3 id="guideH">${t(title)}</h3><p>${t(text)}</p>
+        ${end ? `<div class="wfocus">${WARM_FOCUS.map((x) => `<label class="check"><input type="checkbox"> ${t(x)}</label>`).join('')}</div>`
+          : `<div class="wtime"><b id="wLeft">${WARM_S}</b><span id="wSwap"></span></div><div class="planbar"><i id="wBar" style="width:0%"></i></div>`}
+        <div class="guide-b">${i ? `<button class="btn" data-g="prev">${t('Anterior')}</button>` : ''}<span></span>
+          ${end ? `<button class="btn pri" data-g="done">${t('¡A jugar!')}</button>` : `<button class="btn" data-g="pause">${t('Pausar')}</button><button class="btn pri" data-g="next">${t('Siguiente')}</button>`}</div>
+        <p class="wnote">${end ? `${t('Más ejercicios en video:')} <a href="${WARM_VIDEO}" target="_blank" rel="noopener">Hand Exercises for Gamers</a>, ${t('de {x}', { x: 'Tykato Fitness' })}` : t('Suave y sin apuro. Si algo te duele, pará.')}</p>`;
+      $('.btn.pri', box).focus({ preventScroll: true });
+    };
+    const go = (d) => { if (i + d >= 0 && i + d <= n) { i += d; draw(); } };
+    const timer = setInterval(() => {
+      const now = Date.now(), dt = Math.min(1500, now - last); // si la compu se durmió, no se saltea todo
+      last = now;
+      if (!on || i === n) return;
+      left -= dt / 1000;
+      if (left <= 0) { go(1); return; }
+      $('#wLeft').textContent = Math.ceil(left);
+      $('#wBar').style.width = `${100 - (left / WARM_S) * 100}%`;
+      $('#wSwap').textContent = WARM[i][2] && left <= WARM_S / 2 ? t('Ahora la otra mano') : '';
+    }, 200);
+    const pause = () => { on = !on; last = Date.now(); box.classList.toggle('paused', !on); $('[data-g=pause]', box).textContent = on ? t('Pausar') : t('Seguir'); };
+    const key = (e) => { if (e.key === 'Escape') close(); else if (e.key === 'ArrowRight') go(1); else if (e.key === 'ArrowLeft') go(-1); };
+    document.addEventListener('keydown', key);
+    bg.onclick = (e) => {
+      const g = e.target.closest('[data-g]')?.dataset.g;
+      if (g === 'close') close(); else if (g === 'next') go(1); else if (g === 'prev') go(-1); else if (g === 'pause') pause();
+      else if (g === 'done') {
+        try { localStorage.setItem(WARM_KEY, String(Date.now())); } catch { /* sin lugar: no se recuerda */ }
+        $$('.warmrow').forEach((r) => { r.innerHTML = warmInner(); });
+        warmNav();
+        close();
+      }
+    };
+    draw();
+  }
+  document.addEventListener('click', (e) => { if (e.target.closest('[data-warm]')) showWarm(); });
+  window.addEventListener('hashchange', warmNav); // al rato vuelve a ofrecerse
+  setTimeout(warmNav);
+
   // Botón "?" al final de un título, para volver a ver la guía.
   function helpButton(sel, id) {
     const h = $(sel);
@@ -465,6 +552,7 @@
     await tick();
     const r = L.analyzeReplay(rep, bm.osu);
     if (!r.analysis.map.setId && bm.setId) r.analysis.map.setId = bm.setId;
+    rep.raw = bytes; // el archivo tal cual: si es un try de un snipe, se guarda para poder volver a verlo
     return { rep, bm, ...r };
   }
 
@@ -482,7 +570,7 @@
       viewer.setId = analysis.map.setId; viewer.audioFile = audioFile;
       const db = await loadDb(L.playerLevel(analysis).stars < LOW_NEED || autoLow());
       // Jugado con mods (DT, HR, HD): el nivel ya sale con esos mods (estrellas y BPM), así que se recomiendan mapas para jugar con ellos.
-      const sections = recs(db, L.collectWeaknesses([analysis]), L.playerLevel(analysis), [analysis.md5], true, null, normMods(analysis.map.rate > 1 ? 'DT' + (analysis.map.mods ?? '') : analysis.map.mods));
+      const sections = recs(db, L.collectWeaknesses([analysis]), { ...L.playerLevel(analysis), sp: isMe(rep.player) ? mySp() : null, own: isMe(rep.player) }, [analysis.md5], true, null, normMods(analysis.map.rate > 1 ? 'DT' + (analysis.map.mods ?? '') : analysis.map.mods));
       const vs = vsAverage(rep, analysis); // antes de guardarlo, así no se compara consigo mismo
       histAdd([[rep, analysis]]);
       renderAnalysis({ analysis, viewer, sections, vs, rep });
@@ -527,9 +615,10 @@
     let added = 0;
     for (const [rep, A] of pairs) {
       const k = histKey(rep);
-      if (have.has(k)) continue;
+      snTry(rep, A); // ¿es de un mapa que estás snipeando?
+      if (have.has(k)) { const e = h.find((x) => x.k === k); if (e && !e.sr) { e.sr = L.streamBins(A.timing.streams); added++; } continue; } // de antes de guardar los streams
       have.add(k); added++;
-      h.push({ k, d: +new Date(rep.score.info.date) || Date.now(), md5: A.md5, id: A.map.beatmapId ?? null, st: r1(A.map.stars), b: A.map.bpm, mods: A.map.mods, acc: r1(A.score.accuracy * 100), mi: A.score.misses, c: A.score.maxCombo, fc: A.score.fullCombo, ...(A.score.failedAt != null ? { f: 1 } : {}), p: rep.player, s: skillScores(A), w: [...new Set((A.findings ?? []).map((f) => f.id).filter((id) => id && L.FOCUS[id]))], fw: [...new Set((A.findings ?? []).map((f) => f.id).filter(Boolean))] });
+      h.push({ sr: L.streamBins(A.timing.streams), k, d: +new Date(rep.score.info.date) || Date.now(), md5: A.md5, id: A.map.beatmapId ?? null, st: r1(A.map.stars), b: A.map.bpm, mods: A.map.mods, acc: r1(A.score.accuracy * 100), mi: A.score.misses, c: A.score.maxCombo, fc: A.score.fullCombo, ...(A.score.failedAt != null ? { f: 1 } : {}), p: rep.player, s: skillScores(A), w: [...new Set((A.findings ?? []).map((f) => f.id).filter((id) => id && L.FOCUS[id]))], fw: [...new Set((A.findings ?? []).map((f) => f.id).filter(Boolean))] });
     }
     if (!added) return;
     h.sort((a, b) => a.d - b.d);
@@ -785,28 +874,30 @@
     const base = /^https?:$/.test(location.protocol) && !state.desktop ? location.origin + location.pathname : SITE;
     return `${base}#/pack?m=${code}`;
   }
-  async function sharePack(list) {
-    const url = packLink(list);
+  async function sharePack(list, name = '') {
+    const url = packLink(list) + (name ? `&n=${encodeURIComponent(name)}` : '');
     try { await navigator.clipboard.writeText(url); notify(t('🔗 Link del pack copiado: pegalo donde quieras')); }
     catch { prompt(t('Copiá este link:'), url); }
   }
-  // Lee el link: solo números (base 36), nada más. Devuelve [{ setId, beatmapId }].
-  function readPackLink() {
+  // Lee el link: solo números (base 36), nada más. Devuelve [{ setId, beatmapId }], uno por set (diffs: todas las dificultades).
+  function readPackLink(diffs = false) {
     const code = (location.hash.match(/[?&]m=([0-9a-z.-]*)/i) || [])[1] || '';
     const out = [], seen = new Set();
     for (const tok of code.toLowerCase().split('.').slice(0, MAX_SHARED)) {
       const mm = tok.match(/^([0-9a-z]{1,8})(?:-([0-9a-z]{1,8}))?$/);
       if (!mm) continue;
       const setId = parseInt(mm[1], 36), beatmapId = mm[2] ? parseInt(mm[2], 36) : null;
-      if (!Number.isSafeInteger(setId) || setId <= 0 || seen.has(setId)) continue;
+      if (!Number.isSafeInteger(setId) || setId <= 0 || seen.has(diffs ? tok : setId)) continue;
       if (beatmapId != null && !(Number.isSafeInteger(beatmapId) && beatmapId > 0)) continue;
-      seen.add(setId); out.push({ setId, beatmapId });
+      seen.add(diffs ? tok : setId); out.push({ setId, beatmapId });
     }
     return out;
   }
   async function renderShared() {
     const box = $('#sharedBox');
     const ids = readPackLink();
+    let name = ''; // si es una colección, trae su nombre
+    try { name = colName(decodeURIComponent((location.hash.match(/[?&]n=([^&]*)/) || [])[1] || '')); } catch { /* nombre mal escrito: queda como pack */ }
     if (!ids.length) { box.innerHTML = `<div class="empty">${t('Este link no tiene mapas (o está cortado).')}</div>`; return; }
     box.innerHTML = skeletonCards(3);
     let db = null;
@@ -819,9 +910,10 @@
         : { setId, beatmapId };
     });
     box.innerHTML = `
-      <div class="note">${t('Alguien te pasó este pack. Podés bajar todos los mapas juntos o sumarlos a tu propio pack.')}</div>
+      <div class="note">${name ? t('Alguien te pasó la colección <b>{x}</b>. Podés guardarla en tus favoritos o bajar todos los mapas juntos.', { x: esc(name) }) : t('Alguien te pasó este pack. Podés bajar todos los mapas juntos o sumarlos a tu propio pack.')}</div>
       <div class="packbar">
         <button class="btn pri" id="sharedAll">${t('⬇ Descargar todos ({n})', { n: list.length })}</button>
+        ${name ? `<button class="btn" id="sharedCol">${t('♥ Guardar la colección')}</button>` : ''}
         <button class="btn" id="sharedAdd">${t('+ Agregar a mi pack')}</button>
         <span class="muted" id="sharedStatus" style="font-weight:700"></span>
       </div>
@@ -837,6 +929,17 @@
         </div>`).join('')}`;
     box.onclick = (e) => { const dl = e.target.closest('[data-dl]'); if (dl) dl.closest('.pitem').classList.add('done'); };
     $('#sharedAll').onclick = () => downloadAll(list, box, $('#sharedAll'), $('#sharedStatus'));
+    if (name) $('#sharedCol').onclick = async (e) => {
+      e.target.disabled = true;
+      const all = await loadDb(true).catch(() => null);
+      const maps = readPackLink(true).map((x) => all?.byId.get(x.beatmapId)).filter(Boolean);
+      e.target.disabled = false;
+      if (!maps.length) { notify(t('Esos mapas no están en la base de osu!sensei, así que no los puedo guardar.'), 5000); return; }
+      const c = colFor(name), n = fillCol(c, maps);
+      if (!n && !inCol(c.id).length) return;
+      showFavCount(); favState.col = c.id; location.hash = '#/perfil/favoritos';
+      notify(t('✓ Colección guardada: {n} mapas nuevos', { n }));
+    };
     $('#sharedAdd').onclick = () => {
       const before = pack.length;
       addToPack(list);
@@ -867,7 +970,7 @@
     if (m.md5) cardMaps.set(m.md5, m);
     return `
     <div class="map" data-md5="${m.md5 ?? ''}">
-      <div class="cv" style="background-image:url('${cover(set, 'list@2x')}')">${set ? `<div class="play" data-set="${set}" title="${t('Escuchar')}">▶</div>` : ''}</div>
+      <div class="cv" style="background-image:url('${cover(set, 'list@2x')}')">${set ? `<div class="play" data-set="${set}" title="${t('Escuchar')}">▶</div>` : ''}${m.md5 ? favBtn(m.md5) : ''}</div>
       <div class="info">
         <div class="t">${esc(m.title)}</div>
         <div class="a">${esc(m.artist)}</div>
@@ -889,6 +992,7 @@
         ${set ? `<a href="${mirror(set)}" title="${t('Descarga desde osu.direct (sin iniciar sesión)')}">⬇ .osz</a>` : ''}
         <button data-similar="${m.md5 ?? ''}" data-similar-mods="${modTag(m)}">${t('parecidos')}</button>
         ${set && m.md5 ? `<button data-pack="${m.md5}">${packHas(m) ? t('✓ en el pack') : t('+ pack')}</button>` : ''}
+        ${m.md5 ? `<button data-snipe="${m.md5}" title="${t('Snipear: marcarlo hasta cumplir tu objetivo')}">🎯 snipe</button>` : ''}
       </div>
       ${(fb && m.md5) || m.tags?.length ? `<div class="mtools">
         ${m.tags?.length ? `<button data-tags title="${t('Tags votados por jugadores en osu!')}">🏷 ${m.tags.length}</button>` : ''}
@@ -897,8 +1001,1018 @@
     </div>`;
   }
 
+  // ---------- mapas favoritos (♥ en cada tarjeta; se guardan en este dispositivo) ----------
+  // Cada uno: los datos del mapa sin mods (por si no está en la base), d: cuándo lo agregaste, n: tu nota.
+  const FAV_KEY = 'osu-coach-favs', FAV_STEP = 20, FAV_NOTE = 140;
+  let favs = [];
+  try { favs = JSON.parse(localStorage.getItem(FAV_KEY) || '[]'); if (!Array.isArray(favs)) favs = []; } catch { favs = []; }
+  const favGone = new Map(); // los que sacaste recién: si volvés a tocar el ♥, vuelven con su nota y su fecha
+  const favOf = (md5) => favs.find((f) => f.md5 === md5);
+  const favTitle = (on) => (on ? t('Sacar de favoritos') : t('Agregar a favoritos'));
+  const favBtn = (md5, cls = '') => { const on = !!favOf(md5); return `<button type="button" class="fav ${cls}${on ? ' on' : ''}" data-fav="${esc(md5)}" aria-pressed="${on}" title="${favTitle(on)}" aria-label="${favTitle(on)}">${on ? '♥' : '♡'}</button>`; };
+  const writeFavs = () => { try { localStorage.setItem(FAV_KEY, JSON.stringify(favs)); return true; } catch { notify(t('No hay lugar para guardar más favoritos en este navegador.'), 6000); return false; } };
+  // El mapa sin mods: de la base, de la tarjeta, o calculado de su .osu (uno que analizaste y no está en la base).
+  async function favMap(md5) {
+    const c = cardMaps.get(md5), m = state.db?.byMd5.get(md5) ?? c?.nm ?? c;
+    if (m) return m;
+    const b = await getBeatmap(md5);
+    return L.mapInfoFromOsu(b.osu, { md5, beatmapId: b.beatmapId, setId: b.setId });
+  }
+  const favSnap = (m, md5 = m.md5) => {
+    const f = { md5, d: Date.now() };
+    for (const k of ['beatmapId', 'setId', 'artist', 'title', 'version', 'creator', 'stars', 'bpm', 'length', 'ar', 'cs', 'od', 'hp', 'rankedDate', 'status']) if (m[k] != null) f[k] = m[k];
+    return f;
+  };
+  const favBusy = new Set();
+  async function toggleFav(md5) {
+    if (favBusy.has(md5)) return;
+    const old = favOf(md5);
+    if (old) { favGone.set(md5, old); favs = favs.filter((f) => f !== old); } else {
+      let f = favGone.get(md5);
+      if (!f) {
+        favBusy.add(md5);
+        const m = await favMap(md5).catch(() => null);
+        favBusy.delete(md5);
+        if (!m) { notify(t('No pude guardar este mapa. Probá de nuevo en un rato.'), 5000); return; }
+        f = favSnap(m, md5);
+      }
+      favs.push(f); favs.sort((a, b) => a.d - b.d);
+      if (!writeFavs()) { favs = favs.filter((x) => x !== f); return; }
+    }
+    writeFavs();
+    for (const b of $$(`[data-fav="${CSS.escape(md5)}"]`)) {
+      const on = !old;
+      b.classList.toggle('on', on); b.textContent = on ? '♥' : '♡'; b.setAttribute('aria-pressed', on); b.title = favTitle(on); b.setAttribute('aria-label', b.title);
+      b.closest('.favitem')?.classList.toggle('gone', !on);
+    }
+    showFavCount();
+    if ($('#favCols') && !$('#sub-favoritos').hidden) drawCols();
+  }
+  const showFavCount = () => { const n = $('#snCount'), k = snActive().length; if (n) { n.hidden = !k; n.textContent = k; } const c = $('#favCount'); if (c) { c.hidden = !favs.length; c.textContent = favs.length; } };
+  document.addEventListener('click', (e) => { const b = e.target.closest('[data-fav]'); if (b) toggleFav(b.dataset.fav); });
+
+  // ---------- colecciones de favoritos ----------
+  // cols: [{ id, name }]; cada favorito guarda en .c las suyas (puede estar en varias).
+  const COL_KEY = 'osu-coach-cols', COL_NAME = 40, FAV_MAX = 3000;
+  let cols = [];
+  try { cols = JSON.parse(localStorage.getItem(COL_KEY) || '[]'); if (!Array.isArray(cols)) cols = []; } catch { cols = []; }
+  const writeCols = () => { try { localStorage.setItem(COL_KEY, JSON.stringify(cols)); } catch { /* sin lugar: vale hasta que cierres */ } };
+  const colName = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, COL_NAME);
+  const inCol = (id) => favs.filter((f) => f.c?.includes(id));
+  // La colección con ese nombre (si no está, la crea).
+  function colFor(name) {
+    const n = colName(name);
+    if (!n) return null;
+    let c = cols.find((x) => x.name.toLowerCase() === n.toLowerCase());
+    if (!c) { c = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: n }; cols.push(c); writeCols(); }
+    return c;
+  }
+  function setCol(f, id, on) {
+    const c = new Set(f.c ?? []);
+    if (on) c.add(id); else c.delete(id);
+    if (c.size) f.c = [...c]; else delete f.c;
+  }
+  // Suma varios mapas a una colección (los que no eran favoritos pasan a serlo). Devuelve cuántos entraron nuevos.
+  function fillCol(col, maps) {
+    const have = new Map(favs.map((f) => [f.md5, f])), undo = favs.map((f) => [f, f.c]), n0 = favs.length;
+    let n = 0, full = false;
+    for (const m of maps) {
+      let f = have.get(m.md5);
+      if (!f) {
+        if (favs.length >= FAV_MAX) { full = true; continue; }
+        f = favSnap(m); favs.push(f); have.set(m.md5, f);
+      }
+      if (!f.c?.includes(col.id)) { setCol(f, col.id, true); n++; }
+    }
+    if (!writeFavs()) { favs.length = n0; for (const [f, c] of undo) { if (c) f.c = c; else delete f.c; } return 0; }
+    if (full) notify(t('Llegaste al máximo de {n} favoritos: los demás no entraron.', { n: FAV_MAX }), 6000);
+    return n;
+  }
+  // collection.db de osu!stable: versión, cantidad, y por cada una su nombre y los md5 de sus mapas.
+  function readCollectionDb(buf) {
+    const v = new DataView(buf), u8 = new Uint8Array(buf), dec = new TextDecoder();
+    let p = 0;
+    const int = () => { const x = v.getInt32(p, true); p += 4; return x; };
+    const str = () => {
+      const k = u8[p++];
+      if (k === 0) return '';
+      if (k !== 0x0b) throw new Error('collection.db');
+      let len = 0, sh = 0, b;
+      do { b = u8[p++]; if (b === undefined || sh > 28) throw new Error('collection.db'); len |= (b & 127) << sh; sh += 7; } while (b & 128);
+      if (len < 0 || p + len > u8.length) throw new Error('collection.db');
+      const s = dec.decode(u8.subarray(p, p + len)); p += len;
+      return s;
+    };
+    int();
+    const n = int(), out = [];
+    if (n < 0 || n > 10000) throw new Error('collection.db');
+    for (let i = 0; i < n; i++) { const name = str(), k = int(), md5s = []; for (let j = 0; j < k; j++) md5s.push(str()); out.push({ name, md5s: [...new Set(md5s.filter((x) => /^[0-9a-f]{32}$/i.test(x)))] }); }
+    return out;
+  }
+  const colFile = Object.assign(document.createElement('input'), { type: 'file', accept: '.db', hidden: true });
+  document.body.appendChild(colFile);
+  colFile.onchange = async () => {
+    const file = colFile.files[0]; colFile.value = '';
+    if (!file) return;
+    let list;
+    try { list = readCollectionDb(await file.arrayBuffer()).filter((c) => colName(c.name) && c.md5s.length); } catch { notify(t('Ese archivo no es el collection.db de osu!.'), 6000); return; }
+    const box = $('#colImp');
+    if (!list.length) { notify(t('No hay colecciones con mapas en ese archivo.'), 5000); return; }
+    box.innerHTML = `<div class="note">${t('Leyendo tus colecciones…')}</div>`;
+    const db = await loadDb(true).catch(() => null);
+    if (!db) { box.innerHTML = ''; notify(t('No pude cargar la base de mapas. Probá de nuevo en un rato.'), 5000); return; }
+    for (const c of list) c.maps = c.md5s.map((x) => db.byMd5.get(x.toLowerCase())).filter(Boolean);
+    box.innerHTML = `<div class="panel colimp"><b>${t('¿Cuáles traemos?')}</b>
+      <p class="muted">${t('Solo entran los mapas que están en la base de osu!sensei. En tu osu! no cambia nada.')}</p>
+      ${list.map((c, i) => `<label class="check"><input type="checkbox" data-ci="${i}"${c.maps.length ? ' checked' : ' disabled'}> <span>${esc(c.name)} <small>${t('{a} de {b} mapas', { a: c.maps.length, b: c.md5s.length })}</small></span></label>`).join('')}
+      <div class="colbtns"><button class="btn pri" data-cimp>${t('Traer colecciones')}</button><button class="btn" data-ccancel>${t('Cancelar')}</button></div></div>`;
+    box.onclick = (e) => {
+      if (e.target.closest('[data-ccancel]')) { box.innerHTML = ''; return; }
+      if (!e.target.closest('[data-cimp]')) return;
+      let n = 0, k = 0;
+      for (const cb of $$('[data-ci]:checked', box)) { const c = list[cb.dataset.ci]; n += fillCol(colFor(c.name), c.maps); k++; }
+      if (!k) return;
+      renderFavs(); showFavCount();
+      notify(t('✓ Listo: {k} colecciones, {n} mapas sumados', { k, n }), 5000);
+    };
+  };
+  const colLabel = (f) => { const n = cols.filter((c) => f.c?.includes(c.id)).map((c) => c.name); return `📁 ${n.length ? esc(n.join(', ')) : t('Colección')}`; };
+  function drawCols() {
+    const S = favState, chip = (id, name, n) => `<button type="button" class="btn${S.col === id ? ' on' : ''}" data-col="${id}">${name} <small>${n}</small></button>`;
+    $('#favCols').innerHTML = chip('', t('Todos'), favs.length) + cols.map((c) => chip(c.id, esc(c.name), inCol(c.id).length)).join('')
+      + `<button type="button" class="btn colnew" data-colnew>${t('+ Nueva colección')}</button><button type="button" class="btn colnew" data-colosu title="${t('Elegí el archivo collection.db de tu carpeta de osu! (stable)')}">${t('⬇ Traer de osu!')}</button>`;
+  }
+  // Ventanita de un favorito: tildar sus colecciones o crear una.
+  function openColPop(btn, f) {
+    openMapPop(btn, `<div class="mpop-h">${t('¿En qué colecciones va?')}</div>
+      <div class="colpick">${cols.map((c) => `<label class="check"><input type="checkbox" data-colset="${c.id}"${f.c?.includes(c.id) ? ' checked' : ''}> <span>${esc(c.name)}</span></label>`).join('')}</div>
+      <form class="coladd"><input maxlength="${COL_NAME}" placeholder="${t('Nueva colección…')}" aria-label="${t('Nueva colección…')}"><button class="btn">+</button></form>`);
+    const pop = $('#mpop'), save = () => { writeFavs(); btn.innerHTML = colLabel(f); drawCols(); };
+    pop.onchange = (e) => { if (e.target.dataset.colset) { setCol(f, e.target.dataset.colset, e.target.checked); save(); } };
+    $('form', pop).onsubmit = (e) => { e.preventDefault(); const c = colFor($('form input', pop).value); if (!c) return; setCol(f, c.id, true); save(); closeMapPop(); };
+  }
+
+  const favState = { filters: {}, style: '', sort: 'new', text: '', shown: FAV_STEP, col: '' };
+  const FAV_SORTS = [
+    ['new', 'Agregados hace poco', (a, b) => b.f.d - a.f.d], ['old', 'Agregados primero', (a, b) => a.f.d - b.f.d],
+    ['stars-', '★ de más a menos', (a, b) => b.m.stars - a.m.stars], ['stars', '★ de menos a más', (a, b) => a.m.stars - b.m.stars],
+    ['bpm-', 'BPM de más a menos', (a, b) => b.m.bpm - a.m.bpm], ['bpm', 'BPM de menos a más', (a, b) => a.m.bpm - b.m.bpm],
+  ];
+  // De qué es un mapa: según los tags que votaron los jugadores; si no tiene, según nuestras medidas (lo que más tiene).
+  function favStyles(m, db) {
+    const sh = commShares(m, db?.tagNames ?? {});
+    if (sh) return COMM.filter((_, i) => sh[i] >= 0.25).map((c) => c.focus);
+    const p = db?.pct.get(m);
+    if (!p) return [];
+    const fit = COMM.map((c) => { const tw = Object.entries(L.FOCUS[c.focus]?.traits ?? {}); return { id: c.focus, v: tw.reduce((s, [k, w]) => s + w * (p[k] ?? 0), 0) / (tw.reduce((s, [, w]) => s + w, 0) || 1) }; });
+    const best = fit.reduce((a, b) => (b.v > a.v ? b : a));
+    return best.v >= 0.6 ? [best.id] : [];
+  }
+  const favList = () => favs.map((f) => ({ f, m: state.db?.byMd5.get(f.md5) ?? f }));
+  function favShown() {
+    const S = favState, words = wordsOf(S.text), by = FAV_SORTS.find(([k]) => k === S.sort)[2];
+    return favList().filter(({ f, m }) => (!S.col || f.c?.includes(S.col)) && ['stars', 'bpm'].every((k) => inRange(m[k], S.filters[k]))
+      && (!S.style || favStyles(m, state.db).includes(S.style))
+      && (!words.length || words.every((w) => fold(`${m.artist} ${m.title} ${m.version} ${m.creator} ${f.n ?? ''}`).includes(w)))).sort(by);
+  }
+  function renderFavs() {
+    const box = $('#favBox');
+    favGone.clear();
+    if (!cols.some((c) => c.id === favState.col)) favState.col = '';
+    box.innerHTML = '<div class="seg" id="favCols"></div><div id="colImp"></div><div id="favBody"></div>';
+    drawCols();
+    $('#favCols').onclick = (e) => {
+      const c = e.target.closest('[data-col]');
+      if (c) { favState.col = c.dataset.col; favState.shown = FAV_STEP; renderFavs(); return; }
+      if (e.target.closest('[data-colosu]')) { colFile.click(); return; }
+      const nw = e.target.closest('[data-colnew]');
+      if (!nw) return;
+      const inp = Object.assign(document.createElement('input'), { className: 'colinput', maxLength: COL_NAME, placeholder: t('Nombre…') });
+      nw.replaceWith(inp); inp.focus();
+      let done = false;
+      const end = (ok) => { if (done) return; done = true; const x = ok && colFor(inp.value); if (x) { favState.col = x.id; renderFavs(); } else drawCols(); };
+      inp.onkeydown = (ev) => { if (ev.key === 'Enter') end(true); else if (ev.key === 'Escape') end(false); };
+      inp.onblur = () => end(true);
+    };
+    const body = $('#favBody');
+    if (!favs.length) {
+      body.innerHTML = `<div class="empty">${t('Todavía no tenés favoritos. Tocá el ♡ en la tapa de cualquier mapa y aparece acá.')}<p style="margin:12px 0 0"><a class="btn pri" href="#/mapas">${t('Buscar mapas')}</a></p></div>`;
+      return;
+    }
+    const S = favState, col = cols.find((c) => c.id === S.col);
+    body.innerHTML = `
+      ${col ? `<div class="colbar"><input id="colName" class="colinput" maxlength="${COL_NAME}" value="${esc(col.name)}" title="${t('Cambiar el nombre')}" aria-label="${t('Cambiar el nombre')}"><button class="btn" id="colShare">${t('🔗 Compartir colección')}</button><button class="btn" id="colDel">${t('Borrar colección')}</button></div>` : ''}
+      <div class="searchbar textfilter"><span aria-hidden="true">🔎</span><input id="favText" placeholder="${t('Buscá por nombre, mapper o nota…')}" value="${esc(S.text)}" autocomplete="off"></div>
+      <div class="filters favbar">
+        ${['stars', 'bpm'].map((k) => { const f = FILTERS.find((x) => x.key === k), v = S.filters[k]; return `<div class="fbox"><div class="filter${v ? ' set' : ''}" data-f="${k}">${f.label} ${v ? `<b>${f.fmt(v[0])} – ${fmtHi(f, v[1])}</b><span class="x" data-clear="${k}">✕</span>` : '—'}</div></div>`; }).join('')}
+        <select id="favStyle" aria-label="${t('Estilo')}"><option value="">${t('Todos los estilos')}</option>${COMM.map((c) => `<option value="${c.focus}"${S.style === c.focus ? ' selected' : ''}>${t(c.label)}</option>`).join('')}</select>
+        <select id="favSort" aria-label="${t('Ordenar')}">${FAV_SORTS.map(([k, l]) => `<option value="${k}"${S.sort === k ? ' selected' : ''}>${t(l)}</option>`).join('')}</select>
+        <span class="favacts"><button class="btn" id="favSim" title="${t('Busca mapas parecidos a los que estás viendo (usa hasta 10)')}">${t('🔍 Buscar parecidos')}</button><button class="btn" id="favPack">${t('+ agregar todos al pack')}</button></span>
+      </div>
+      <div id="favList"></div>`;
+    const redo = () => { S.shown = FAV_STEP; drawFavs(); };
+    if (col) {
+      $('#colName').onchange = (e) => { const n = colName(e.target.value); if (n && !cols.some((c) => c !== col && c.name.toLowerCase() === n.toLowerCase())) { col.name = n; writeCols(); } renderFavs(); };
+      $('#colShare').onclick = () => {
+        const list = inCol(col.id).filter((f) => f.setId);
+        if (!list.length) { notify(t('Esta colección todavía no tiene mapas.')); return; }
+        if (list.length > MAX_SHARED) notify(t('El link lleva los primeros {n} mapas.', { n: MAX_SHARED }), 5000);
+        sharePack(list.slice(0, MAX_SHARED), col.name);
+      };
+      $('#colDel').onclick = () => {
+        if (!confirm(t('¿Borrar la colección "{x}"? Los mapas siguen en tus favoritos.', { x: col.name }))) return;
+        for (const f of [...favs, ...favGone.values()]) setCol(f, col.id, false);
+        cols = cols.filter((c) => c !== col); writeCols(); writeFavs(); renderFavs();
+      };
+    }
+    let timer;
+    $('#favText').oninput = (e) => { clearTimeout(timer); timer = setTimeout(() => { S.text = e.target.value; redo(); }, 200); };
+    $('#favStyle').onchange = (e) => { S.style = e.target.value; redo(); };
+    $('#favSort').onchange = (e) => { S.sort = e.target.value; redo(); };
+    $('.favbar', box).onclick = (e) => {
+      const c = e.target.closest('[data-clear]');
+      if (c) { delete S.filters[c.dataset.clear]; S.shown = FAV_STEP; renderFavs(); return; }
+      const fl = e.target.closest('[data-f]');
+      if (fl && !e.target.closest('.pop')) openPop(fl.parentElement, FILTERS.find((x) => x.key === fl.dataset.f), S.filters, redo, favList().map((x) => x.m));
+    };
+    $('#favPack').onclick = () => {
+      const before = pack.length;
+      addToPack(favShown().map((x) => x.m));
+      const n = pack.length - before;
+      notify(n > 1 ? t('✓ {n} mapas agregados a tu pack', { n }) : n ? t('✓ 1 mapa agregado a tu pack') : t('Ya tenías todos estos mapas en tu pack'));
+    };
+    $('#favSim').onclick = async () => {
+      const db = await loadDb(true).catch(() => null);
+      const refs = favShown().map((x) => db?.byMd5.get(x.f.md5)).filter(Boolean).slice(0, 10);
+      if (!refs.length) { notify(t('Esos mapas no están en la base, así que no puedo buscar parecidos.'), 5000); return; }
+      setSimMods('');
+      const st = refs.map((m) => m.stars);
+      similarState.refs = refs;
+      similarState.filters.stars = [Math.max(0, r1(Math.min(...st) - 0.3)), r1(Math.max(...st) + 0.3)];
+      if (similarState.ready) renderFilters();
+      location.hash = '#/parecidos';
+    };
+    $('#favList').oninput = (e) => {
+      const f = e.target.dataset.favnote && favOf(e.target.dataset.favnote);
+      if (!f) return;
+      if (e.target.value.trim()) f.n = e.target.value.trim(); else delete f.n;
+      writeFavs();
+    };
+    $('#favList').onclick = (e) => {
+      const cb = e.target.closest('[data-favcol]'), f = cb && (favOf(cb.dataset.favcol));
+      if (f) { e.stopPropagation(); openColPop(cb, f); return; } // sin esto, el clic que la abre también la cierra
+      if (e.target.closest('#favMore')) { S.shown += FAV_STEP; drawFavs(); }
+    };
+    drawFavs();
+    // Al llegar la base se completan los datos (pp, tags, si lo tenés) y los estilos; no si estás escribiendo una nota.
+    const low = favs.some((f) => f.stars < LOW);
+    if (!state.db || (low && state.lowParts?.length)) loadDb(low).then(() => { if (!$('#sub-favoritos').hidden && !document.activeElement?.dataset.favnote) drawFavs(); }).catch(() => {});
+  }
+  function drawFavs() {
+    const list = favShown(), S = favState;
+    for (const id of ['#favPack', '#favSim']) $(id).disabled = !list.length;
+    $('#favList').innerHTML = list.length
+      ? `<div class="maps">${list.slice(0, S.shown).map(({ f, m }) => `<div class="favitem">${mapCard(m)}<div class="favrow"><input class="favnote" data-favnote="${esc(f.md5)}" maxlength="${FAV_NOTE}" placeholder="${t('✎ Tu nota: por ejemplo, practicar el final')}" aria-label="${t('Tu nota')}" value="${esc(f.n ?? '')}"><button type="button" class="favcol" data-favcol="${esc(f.md5)}">${colLabel(f)}</button></div></div>`).join('')}</div>
+        ${list.length > S.shown ? `<div class="more"><button type="button" class="btn" id="favMore">${t('Mostrar más')}</button></div>` : ''}`
+      : `<div class="empty">${S.col && !inCol(S.col).length ? t('Colección vacía: en "Todos", tocá 📁 en un mapa para sumarlo.') : t('Ningún favorito con esos filtros.')}</div>`;
+  }
+
+  // ---------- SNIPE: un mapa y un objetivo, hasta cumplirlo ----------
+  // sn.list: { id, md5, m (datos del mapa), goal, mods, text, start, tries, man, last, done }.
+  //   tries: con replay { k, d, acc, mi, c, p (% del mapa al que llegaste), f (fail), e (segundo donde moriste), x (segundos con error), mods, r (rango), s (habilidades) }
+  //   man: fechas de los tries anotados con +1 (sin replay) · last: lo que salió del último análisis · done: cuándo lo lograste
+  const SN_KEY = 'osu-coach-snipes', SN_MAX = 3, SN_TRIES = 400, SN_TEXT = 80, SN_V = 3; // SN_V: subir cuando el análisis diga cosas nuevas, así el último try se vuelve a mirar
+  const SN_NEXT = { pass: 'S', S: 'SS' }, SN_EASY = ['NF', 'EZ', 'HT', 'DC', 'RX', 'AP', 'SO', 'AT'];
+  let sn = null, snOpen = null, snParty = null;
+  try { sn = JSON.parse(localStorage.getItem(SN_KEY) || 'null'); } catch { sn = null; }
+  if (!Array.isArray(sn?.list)) sn = { list: [], scan: 0 };
+  const saveSn = () => { showFavCount(); try { localStorage.setItem(SN_KEY, JSON.stringify(sn)); } catch { notify(t('No hay lugar para guardar tus snipes en este navegador.'), 6000); } };
+  const snActive = () => sn.list.filter((s) => !s.done), snTrophies = () => sn.list.filter((s) => s.done).sort((a, b) => b.done - a.done);
+  const snGoal = (s) => (s.goal === 'custom' ? s.text : s.goal === 'mods' ? t('Pasarlo con {m}', { m: s.mods }) : t({ pass: 'Pasarlo', S: 'Sacarle S', SS: 'Sacarle SS' }[s.goal]));
+  const modList = (m) => (String(m ?? '').replace(/\(.*?\)/g, '').match(/.{2}/g) ?? []).map((x) => (x === 'NC' ? 'DT' : x === 'PF' ? 'SD' : x));
+  const snDay = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return +x; };
+  const snCount = (s) => s.tries.length + s.man.length;
+  const snDays = (s) => new Set([...s.tries.map((x) => x.d), ...s.man].map(snDay)).size;
+  // Los tries que cuentan para el récord: si el objetivo es con mods, solo los que los tenían puestos.
+  const snRel = (s) => (s.goal === 'mods' ? s.tries.filter((x) => modList(s.mods).every((m) => modList(x.mods).includes(m))) : s.tries);
+  const snByAcc = (s) => s.goal === 'S' || s.goal === 'SS';
+  // Yendo por S o SS, un fail vale su precisión por lo que llegó a jugar: 10 segundos perfectos no son un récord.
+  const snVal = (s, x) => (snByAcc(s) ? (x.f ? r1((x.acc * x.p) / 100) : x.acc) : x.p);
+  // S como en el juego: stable pide 90% de 300 y casi nada de 50; lazer, 95% de precisión. Los dos, sin misses.
+  function snRank(A) {
+    const c = A.score, n = c.count300 + c.count100 + c.count50 + c.misses;
+    if (c.accuracy >= 1) return 'SS';
+    if (c.misses || !n) return '';
+    return (/^lazer/.test(A.client) ? c.accuracy >= 0.95 : c.count300 / n > 0.9 && c.count50 / n <= 0.01) ? 'S' : '';
+  }
+  function snMet(s, x) {
+    const mods = modList(x.mods);
+    if (x.f || s.goal === 'custom' || mods.some((m) => SN_EASY.includes(m))) return false;
+    if (s.goal === 'mods') return modList(s.mods).every((m) => mods.includes(m));
+    return s.goal === 'pass' || (s.goal === 'S' ? !!x.r : x.r === 'SS');
+  }
+  // Lo que se guarda del análisis del último try.
+  function snLast(A) {
+    const weak = L.collectWeaknesses([A]).slice(0, 4).map((w) => ({ id: w.id, weight: w.weight, count: w.count, findings: [{ title: w.findings[0].title }] }));
+    return { weak, level: L.playerLevel(A), mods: normMods(A.map.rate > 1 ? 'DT' + (A.map.mods ?? '') : A.map.mods), fi: (A.findings ?? []).slice(0, 3).map((g) => ({ t: g.tr?.title ?? g.title, d: g.tr?.detail ?? g.detail })), v: SN_V };
+  }
+  const snRedone = new Set();
+  async function snRedo(s) {
+    const x = s.tries.at(-1);
+    if (!x || x.auto || s.last?.v === SN_V || snRedone.has(x.k)) return;
+    snRedone.add(x.k);
+    const bytes = await rpFind(s, x);
+    if (bytes) { const { rep, analysis } = await readAndAnalyze(bytes); snTry(rep, analysis); }
+  }
+  // Un replay analizado (Analizar, Plan, Completo o el que encontró la app): si es de un snipe tuyo, es un try.
+  function snTry(rep, A) {
+    const mine = me?.username ?? card?.user?.username;
+    if (mine && rep.player && !sameName(mine, rep.player)) return;
+    const d = +new Date(rep.score.info.date) || Date.now(), k = histKey(rep);
+    for (const s of snActive()) {
+      if (s.md5 === A.md5 && s.tries.at(-1)?.k === k) { s.last = snLast(A); saveSn(); continue; } // ya estaba: solo se actualiza qué te falló
+      if (s.md5 !== A.md5 || d < snDay(s.start) || d <= (s.from ?? 0) || s.tries.some((x) => x.k === k)) continue;
+      const [t0, t1] = A.map.span, f = A.score.failedAt != null || !A.score.fullyPlayed, end = A.score.failedAt ?? A.objects.at(-1)?.t ?? t0;
+      const before = snRel(s), best = before.length ? Math.max(...before.map((x) => snVal(s, x))) : null;
+      const x = { k, d, acc: r1(A.score.accuracy * 100), mi: A.score.misses, c: A.score.maxCombo, p: f ? Math.max(0, Math.min(99, Math.round((100 * (end - t0)) / Math.max(1, t1 - t0)))) : 100,
+        mods: A.map.mods, s: skillScores(A), ...(f && { f: 1, e: Math.round(end / 1000) }), ...(snRank(A) && !f && { r: snRank(A) }),
+        x: [...new Set(A.objects.filter((o) => o.result === 0 || o.sliderBreak).map((o) => Math.round(o.t / 1000)))].slice(0, 40) };
+      s.len ??= [Math.round(t0 / 1000), Math.round(t1 / 1000)];
+      s.tries = s.tries.filter((y) => !(y.auto && Math.abs(y.d - d) < 18e4 && y.mi === x.mi)); // ya estaba, sin análisis: queda este
+      s.tries.push(x); s.tries.sort((a, b) => a.d - b.d);
+      if (rep.raw) rpSave(k, rep.raw);
+      if (s.tries.length > SN_TRIES) s.tries.shift();
+      if (s.tries.at(-1) === x) {
+        s.last = snLast(A);
+      }
+      if (d >= s.start && snMet(s, x)) { snWin(s, d); continue; } // lo de más temprano ese día es un try, pero no lo cumple
+      saveSn();
+      const rec = best != null && snRel(s).includes(x) && snVal(s, x) > best;
+      notify(`🎯 ${rec ? t('¡Récord! Try {n}: {x}', { n: snCount(s), x: snTryText(s, x) }) : t('Try {n} anotado: {x}', { n: snCount(s), x: snTryText(s, x) })}`, 5000);
+    }
+    snRefresh();
+  }
+  const snTryText = (s, x) => (x.f ? t('llegaste al {p}%', { p: x.p }) : `${f1(x.acc)}% · ${x.mi}✕`);
+  function snWin(s, d = Date.now()) {
+    s.done = d; snParty = s.id;
+    if (snOpen === s.id) snOpen = null;
+    const tro = snTrophies();
+    if (tro.length > 200) sn.list = sn.list.filter((x) => x !== tro.at(-1));
+    saveSn();
+    notify(`🏆 ${t('¡Snipe cumplido! {g}: {x}', { g: snGoal(s), x: s.m.title })}`, 7000);
+  }
+  function snRefresh() {
+    if ($('#view-perfil').hidden) return;
+    if (psub === 'snipe') renderSnipes(); else if (psub === 'resumen') renderResumen();
+  }
+  function snNew(m, goal, extra = {}) {
+    if (snActive().length >= SN_MAX) { notify(t('Ya tenés {n} snipes activos. Terminá o dejá uno para empezar otro.', { n: SN_MAX }), 5000); return false; }
+    if (snActive().some((s) => s.md5 === m.md5)) return false;
+    const { md5, d, ...info } = favSnap(m);
+    const s = { id: Date.now().toString(36), md5, m: info, goal, ...extra, start: d, tries: [], man: [] };
+    sn.list.push(s); sn.scan = 0; snOpen = s.id; snParty = null;
+    saveSn();
+    if (location.hash === '#/perfil/snipe') { renderSnipes(); snCatch(); } else location.hash = '#/perfil/snipe';
+    return true;
+  }
+  // ---------- volver a ver un try ----------
+  // El replay de cada try queda en este navegador (IndexedDB), con la misma clave que el try (k).
+  const rpStore = (mode, go) => new Promise((ok, no) => {
+    const o = indexedDB.open('osu-coach-replays', 1);
+    o.onupgradeneeded = () => o.result.createObjectStore('r');
+    o.onerror = () => no(o.error);
+    o.onsuccess = () => {
+      const tx = o.result.transaction('r', mode), r = go(tx.objectStore('r'));
+      tx.oncomplete = () => { o.result.close(); ok(r?.result); };
+      tx.onerror = tx.onabort = () => { o.result.close(); no(tx.error); };
+    };
+  });
+  const rpSave = (k, bytes) => rpStore('readwrite', (s) => s.put(bytes, k)).catch(() => {}); // sin lugar: el try queda igual, sin replay
+  // Borra los replays de tries que ya no están (snipe dejado, trofeo sacado).
+  async function rpPrune() {
+    const keep = new Set(sn.list.flatMap((s) => s.tries.map((x) => x.k)));
+    for (const k of (await rpStore('readonly', (s) => s.getAllKeys())) ?? []) if (!keep.has(k)) await rpStore('readwrite', (s) => s.delete(k));
+  }
+  async function rpFind(s, x) {
+    const own = await rpStore('readonly', (st) => st.get(x.k)).catch(() => null);
+    const bytes = own ?? await rpFolder(s.md5, s.m.version, x);
+    if (!own && bytes) rpSave(x.k, bytes);
+    return bytes;
+  }
+  // Una partida { d, mi } de ese mapa en tu carpeta de osu!.
+  async function rpFolder(md5, version, x) {
+    if (!state.local) return null;
+    // No está guardado (try de antes de esta función, o importado): se busca en tu carpeta de osu!.
+    const { replays = [] } = await fetch(apiUrl(`replays?limit=5000&md5=${md5}`)).then((r) => r.json()).catch(() => ({}));
+    const near = replays.filter((r) => (r.md5 ? r.md5 === md5 && Math.abs(r.mtime - x.d) < 18e4 : r.mtime > x.d - 18e4 && r.name.toLowerCase().includes((version ?? '').toLowerCase().replace(/[\\/:*?"<>|]/g, '')))).slice(0, 60);
+    for (const r of near) {
+      const bytes = await fetch(apiUrl(`replay/${r.id}`)).then((q) => q.arrayBuffer()).catch(() => null), rep = bytes && await L.readReplay(bytes).catch(() => null);
+      if (rep && rep.md5 === md5 && Math.abs(+new Date(rep.score.info.date) - x.d) < 18e4 && (rep.score.info.countMiss ?? 0) === x.mi) return bytes;
+    }
+    return null;
+  }
+  async function snWatch(id, k) {
+    const s = sn.list.find((y) => y.id === id), x = s?.tries.find((y) => y.k === k);
+    if (!x) return;
+    const bytes = await rpFind(s, x);
+    if (!bytes) { notify(x.auto ? t('De este try no hay replay: osu! solo me dio el resultado. La próxima guardalo con F2.') : t('No encontré el replay de este try. Si lo tenés, subilo de nuevo.'), 5000); return; }
+    await rpOpen(bytes, s.m.title, x.e, 'snipe', t('← Volver al snipe'));
+  }
+  async function rpOpen(bytes, title, dead, back, label) {
+    await openReplay(bytes, title);
+    const v = state.viewer, box = $('#a-result .viewer');
+    if (!v || !box) return;
+    box.insertAdjacentHTML('beforebegin', `<div class="colbar snback"><a class="btn" href="#/perfil/${back}">${label}</a>${dead != null ? `<button class="btn" id="snDeath">💀 ${t('Ver dónde morí')}</button>` : ''}</div>`);
+    if (dead != null) $('#snDeath').onclick = () => { v.seek(dead * 1000 - 6000); v.play(); };
+    $('.snback').scrollIntoView({ block: 'start' });
+    v.play();
+  }
+
+  // ---------- buscar tries en la carpeta de osu! (app) ----------
+  // Las partidas terminadas quedan en Data\r (el nombre trae el mapa); los fails que guardás con F2, en Replays o en exports de lazer.
+  async function snRead(r) {
+    const bytes = await (await fetch(apiUrl(`replay/${r.id}`))).arrayBuffer();
+    const rep = await L.readReplay(bytes);
+    if (rep.ruleset !== 0 || !snActive().some((s) => s.md5 === rep.md5)) return;
+    const { rep: full, analysis } = await readAndAnalyze(bytes);
+    histAdd([[full, analysis]]);
+  }
+  let snBusy = false;
+  async function snCatch() {
+    if (!state.local || snBusy || !snActive().length) return;
+    snBusy = true;
+    try {
+      const { replays = [] } = await fetch(apiUrl('replays?limit=300')).then((r) => r.json()).catch(() => ({}));
+      const from = Math.max(sn.scan, snDay(Math.min(...snActive().map((s) => s.start)))), ids = new Set(snActive().map((s) => s.md5));
+      const todo = replays.filter((r) => r.mtime > from && (!r.md5 || ids.has(r.md5))).slice(0, 40).reverse();
+      for (const r of todo) await snRead(r).catch(() => {});
+      if (replays[0]) { sn.scan = Math.max(sn.scan, replays[0].mtime); saveSn(); }
+    } finally { snBusy = false; }
+  }
+  // Recién apareció un replay (watchPlays). Si todavía se está escribiendo, se prueba una vez más.
+  const snLive = (r) => { if (snActive().length) snRead(r).catch(() => setTimeout(() => snRead(r).catch(() => {}), 2500)); };
+
+  // ---------- qué decir de un snipe ----------
+  // ¿Te estás quemando? Mira la tanda de ahora: tries con menos de 45 minutos entre uno y otro.
+  function snBurn(s) {
+    const all = [...s.tries.map((x) => x.d), ...s.man].sort((a, b) => a - b), GAP = 45 * 6e4;
+    if (!all.length || Date.now() - all.at(-1) > GAP) return null;
+    let i = all.length - 1;
+    while (i > 0 && all[i] - all[i - 1] < GAP) i--;
+    const n = all.length - i, v = snRel(s).filter((x) => x.d >= all[i]).map((x) => snVal(s, x));
+    if (n >= 8 && v.length >= 6 && avg(v.slice(-3)) < avg(v.slice(-8, -3)) - (snByAcc(s) ? 1 : 5)) return t('Llevás {n} tries seguidos y venís bajando: te estás quemando. Cortá 10 minutos o jugá un mapa escalón y volvé.', { n });
+    if (n >= 15) return t('Llevás {n} tries seguidos. Aunque quieras seguir, tomate un descanso: volvés mejor.', { n });
+    return null;
+  }
+  function snStuck(s) {
+    const r = snRel(s);
+    if (r.length < 25 || snDays(s) < 2) return null;
+    const v = r.map((x) => snVal(s, x));
+    return Math.max(...v.slice(-20)) <= Math.max(...v.slice(0, -20)) ? t('Hace 20 tries que no mejorás tu récord: dale unos días y practicá con los mapas escalón.') : null;
+  }
+  // Dónde se te complica: la ventana de 6 segundos donde más tries mueren (o fallan, si el objetivo es S o SS).
+  function snSpot(s) {
+    const byDeath = !snByAcc(s), r = snRel(s), pts = r.map((x) => (byDeath ? (x.f && x.e != null ? [x.e] : []) : x.x ?? [])), n = pts.filter((p) => p.length).length;
+    if (n < 3) return null;
+    let best = { n: 0 };
+    for (const a of new Set(pts.flat())) { const hit = pts.map((p) => p.filter((v) => v >= a && v < a + 6)).filter((p) => p.length); if (hit.length > best.n) best = { n: hit.length, at: Math.round(avg(hit.flat())) }; }
+    return best.n >= 3 && best.n / n >= 0.3 ? { ...best, of: n, byDeath } : null;
+  }
+  // El último try contra los anteriores que llegaron a una parte parecida del mapa (si no, no se pueden comparar).
+  function snCompare(s) {
+    const r = snRel(s), x = r.at(-1), good = [], bad = [];
+    if (!x) return { good, bad };
+    const old = r.slice(0, -1), oks = old.filter((y) => !y.f), far = Math.max(...old.map((y) => y.p)), top = Math.max(...oks.map((y) => y.acc));
+    if (old.length) {
+      if (x.f) { if (x.p > far) good.push(t('Récord: llegaste al {a}% (antes {b}%)', { a: x.p, b: far })); }
+      else if (!oks.length) good.push(t('¡Lo terminaste!'));
+      else if (x.acc > top) good.push(t('Récord de precisión: {a}% (antes {b}%)', { a: f1(x.acc), b: f1(top) }));
+    }
+    const near = old.filter((y) => Math.abs(y.p - x.p) <= 20).slice(-5);
+    if (near.length >= 2) {
+      for (const sk of PROG_SKILLS) {
+        const v = near.map((y) => y.s?.[sk.id]).filter((z) => z != null), now = x.s?.[sk.id];
+        if (now == null || v.length < 2) continue;
+        const dif = r1(now - avg(v));
+        if (dif >= 2) good.push(t('{s}: +{x} puntos contra tus últimos tries', { s: t(sk.label), x: f1(dif) })); else if (dif <= -2) bad.push(t('{s}: −{x} puntos contra tus últimos tries', { s: t(sk.label), x: f1(-dif) }));
+      }
+    }
+    const sp = snSpot(s);
+    if (sp) bad.push(sp.byDeath ? t('Morís seguido cerca de {t}: {a} de {b} fails', { t: mmss(sp.at), a: sp.n, b: sp.of }) : t('Casi siempre fallás cerca de {t}: en {a} de {b} tries', { t: mmss(sp.at), a: sp.n, b: sp.of }));
+    if (s.tries.at(-1) === x && !x.auto) for (const f of s.last?.fi ?? []) if (bad.length < 4) bad.push(f.t ? [tr(f.t), tr(f.d)] : tr(f));
+    return { good, bad };
+  }
+
+  // ---------- pantalla ----------
+  const snCover = (m) => `background-image:url('${cover(m.setId, 'list@2x')}')`;
+  const snRecord = (s) => {
+    const r = snRel(s), ok = r.filter((x) => !x.f);
+    if (!r.length) return '—';
+    if (ok.length) return `${f1(Math.max(...ok.map((x) => x.acc)))}%`;
+    return t('{p}% del mapa', { p: Math.max(...r.map((x) => x.p)) });
+  };
+  const snMini = (s) => `<a class="snmini" href="#/perfil/snipe" data-snopen="${s.id}"><span class="cv" style="${snCover(s.m)}"></span><span class="tx"><b>${esc(s.m.title)}</b><small>🎯 ${esc(snGoal(s))} · ${t('tries: {n}', { n: snCount(s) })}</small></span></a>`;
+  const snTrophy = (s) => {
+    const n = snCount(s), next = SN_NEXT[s.goal], last = s.tries.filter((x) => snMet(s, x)).at(-1);
+    const can = next && !(next === 'S' ? last?.r : last?.r === 'SS') && !sn.list.some((x) => x.md5 === s.md5 && x.goal === next);
+    return `<div class="sntro"><span class="cv" style="${snCover(s.m)}"><i>🏆</i></span><span class="tx"><b title="${esc(`${s.m.artist} - ${s.m.title} [${s.m.version}]`)}">${esc(s.m.title)}</b>
+      <small>${starBadge(s.m.stars)} ${esc(snGoal(s))}</small><small>${n ? t('tries: {n} · días: {d}', { n, d: snDays(s) }) : ''} · ${new Date(s.done).toLocaleDateString(window.I18N.lang)}</small></span>
+      <span class="b">${can ? `<button type="button" class="btn" data-snnext="${s.id}">${t('Seguir: {g}', { g: snGoal({ goal: next }) })}</button>` : ''}<button type="button" class="linkbtn" data-sndrop="${s.id}" title="${t('Sacar de la vitrina')}" aria-label="${t('Sacar de la vitrina')}">✕</button></span></div>`;
+  };
+  // Una barra por try (los últimos 50): altura = hasta dónde llegaste, o tu precisión si vas por S o SS.
+  function snChart(s) {
+    const ev = [...s.tries.map((x) => ({ d: x.d, x })), ...s.man.map((d) => ({ d }))].sort((a, b) => a.d - b.d).slice(-50), acc = snByAcc(s);
+    const lo = acc ? Math.min(90, ...s.tries.map((x) => snVal(s, x))) - 2 : 0, best = Math.max(-1, ...snRel(s).map((x) => snVal(s, x)));
+    const bar = (e) => {
+      const day = new Date(e.d).toLocaleString(window.I18N.lang, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+      if (!e.x) return `<i class="m" style="height:8%" title="${esc(`${day}: ${t('sin replay')}`)}"></i>`;
+      const v = snVal(s, e.x);
+      return `<button type="button" data-sntry="${esc(e.x.k)}" data-snof="${s.id}" class="${e.x.f ? 'f' : 'ok'}${v === best ? ' best' : ''}" style="height:${Math.max(6, ((v - lo) / (100 - lo)) * 100)}%" title="${esc(`${day}: ${snTryText(s, e.x)}${e.x.mods && e.x.mods !== 'NM' ? ` · ${e.x.mods}` : ''}${e.x.auto ? '' : ` · ${t('tocá para ver el replay')}`}`)}"></button>`;
+    };
+    return `<div class="snchart" role="group" aria-label="${t('Progreso por try')}">${ev.map(bar).join('')}</div>
+      <div class="legend"><span><i style="background:var(--miss)"></i>${t('fail')}</span><span><i style="background:var(--ok)"></i>${t('pasado')}</span>${s.man.length ? `<span><i style="background:var(--dim)"></i>${t('sin replay')}</span>` : ''}<span class="muted">${acc ? t('altura: tu precisión') : t('altura: hasta dónde llegaste')} · ${t('tocá una barra para ver el replay')}</span></div>`;
+  }
+  // El mapa de punta a punta: una marca roja donde moriste y una suave donde fallaste.
+  function snStrip(s) {
+    if (!s.len) return '';
+    const [a, b] = s.len, at = (v) => Math.max(0, Math.min(100, ((v - a) / Math.max(1, b - a)) * 100)).toFixed(1), r = snRel(s).slice(-60);
+    const sp = snSpot(s);
+    return `<div class="snstrip" role="img" aria-label="${t('Dónde se te complica en el mapa')}">${r.flatMap((x) => (x.x ?? []).map((v) => `<i style="left:${at(v)}%"></i>`)).join('')}${r.filter((x) => x.f && x.e != null).map((x) => `<i class="d" style="left:${at(x.e)}%"></i>`).join('')}${sp ? `<b style="left:${at(sp.at)}%">${mmss(sp.at)}</b>` : ''}</div>
+      <div class="sntk"><span>${mmss(a)}</span><span class="muted">${t('rojo: donde morís · claro: donde fallás')}</span><span>${mmss(b)}</span></div>`;
+  }
+  function snDetail(s) {
+    const n = snCount(s), burn = snBurn(s) ?? (state.db && sesText(sesNow(sesData(state.db))) ? esc(sesText(sesNow(sesData(state.db)))) : null), stuck = !burn && snStuck(s), { good, bad } = snCompare(s), x = snRel(s).at(-1);
+    const how = state.desktop ? t('Las partidas que terminás se anotan solas. Si fallás, apretá <b>F2</b> en la pantalla de fail (en stable y en lazer) y también se anota sola.')
+      : t('Si fallás, apretá <b>F2</b> en la pantalla de fail (en stable y en lazer): guarda el replay. Después subilo acá. Con la app se anota solo.');
+    return `<div class="panel snbox">
+      <div class="snhead"><span class="cv" style="${snCover(s.m)}"></span>
+        <div class="tx"><h3>${esc(s.m.title)}</h3><div class="muted">${esc(s.m.artist)} · [${esc(s.m.version)}]</div>
+          <div class="chips">${starBadge(s.m.stars)}<span class="chip"><b>${t('OBJETIVO')}</b>${esc(snGoal(s))}</span><span class="chip"><b>${t('TRIES')}</b>${n}</span><span class="chip"><b>${t('DÍAS')}</b>${snDays(s)}</span><span class="chip"><b>${t('RÉCORD')}</b>${snRecord(s)}</span></div></div></div>
+      <div class="colbar snacts"><button class="btn pri" data-snup>${t('🔍 Subir replay')}</button>${state.local ? `<button class="btn" data-snscan>${t('Buscar mis tries')}</button>` : ''}<button class="btn" data-snplus title="${t('Un try sin replay, por ejemplo si reiniciaste rápido')}">${t('+1 try')}</button>${s.man.length ? `<button class="btn" data-snminus title="${t('Sacar el último try sin replay')}">−1</button>` : ''}
+        <span class="favacts"><button class="btn" data-sndone>${t('✓ Lo logré')}</button><button class="btn" data-sndrop="${s.id}">${t('Dejarlo')}</button></span></div>
+      <p class="muted snhow">${how}</p>
+      ${burn ? `<div class="note snburn">🔥 ${burn}</div>` : stuck ? `<div class="note snburn">🧱 ${stuck}</div>` : ''}
+      ${n ? snChart(s) : ''}${s.tries.length ? snStrip(s) : ''}
+      ${x ? `<h4>${t('Último try')} <small>${snTryText(s, x)} · ${esc(x.mods || 'NM')}</small></h4>
+        <div class="snvs"><div><h5>${t('Qué mejoraste')}</h5><ul class="good">${good.map((g) => `<li>${esc(g)}</li>`).join('') || `<li class="muted">${snRel(s).length < 3 ? t('Con un par de tries más te digo qué mejoraste.') : t('Salió parecido a los anteriores.')}</li>`}</ul></div>
+        <div><h5>${t('Para trabajar')}</h5><ul class="bad">${bad.map((g) => (Array.isArray(g) ? `<li><details><summary>${esc(g[0])}<i class="chev" aria-hidden="true"></i></summary><p>${esc(g[1])}</p></details></li>` : `<li>${esc(g)}</li>`)).join('') || `<li class="muted">${x.auto ? t('osu! registró este try, pero sin el replay no puedo decirte qué falló. La próxima guardalo con F2.') : t('¡Nada fuera de lo normal en este replay! 🎉')}</li>`}</ul></div></div>` : ''}
+    </div><div id="snRecs"></div>`;
+  }
+  async function snRecs(s) {
+    const box = $('#snRecs');
+    if (!box) return;
+    box.innerHTML = `<section>${skeletonCards(2)}</section>`;
+    const db = await loadDb(s.m.stars < LOW_NEED || autoLow()).catch(() => null);
+    const base = db && (db.byMd5.get(s.md5) ?? await favMap(s.md5).catch(() => null));
+    if (!box.isConnected) return;
+    if (!db) { box.innerHTML = ''; return; }
+    let html = '';
+    if (base?.style) {
+      const mk = s.goal === 'mods' ? normMods(s.mods) : '', key = mk.replace('HD', ''), pool = poolFor(db, key).recDb, target = mapFor(base, key) ?? base;
+      if (!farmScales.has(key)) { const b = pool.filter((m) => !isLow(m)); farmScales.set(key, L.buildScales(b.length ? b : pool)); }
+      const list = L.findSimilar(pool, L.averageVector([target]), { filters: { stars: [target.stars - 1, target.stars - 0.25], exclude: new Set([s.md5]) }, limit: 4, scales: farmScales.get(key) }).sort((a, b) => a.map.stars - b.map.stars);
+      if (list.length) html += `<section>${foldBox({ id: 'snstep', ico: 'chart', name: t('Mapas escalón'), sum: t('parecidos pero más fáciles, de menor a mayor'), open: true, body: `<div class="maps">${list.map((r) => mapCard({ ...withHD(r.map, mk), owned: db.owned.has(r.map.md5) }, { score: r.match, label: t('parecido'), ppKey: ppKeyOf(r.map) })).join('')}</div>` })}</section>`;
+    }
+    if (s.last?.weak.length) html += recSections(recs(db, s.last.weak, { ...s.last.level, sp: mySp(), own: true }, [s.md5], false, null, s.last.mods), t('Para practicar'), t('según lo que te falló en el último try'), undefined, []);
+    box.innerHTML = html;
+  }
+  function renderSnipes() {
+    const box = $('#snBox'), act = snActive(), tro = snTrophies();
+    if (!act.some((s) => s.id === snOpen)) snOpen = act[0]?.id ?? null;
+    const cur = act.find((s) => s.id === snOpen), won = tro.find((s) => s.id === snParty);
+    box.innerHTML = `${won ? `<div class="snwin"><h3>🏆 ${t('¡Snipe cumplido!')}</h3>${snTrophy(won)}</div>` : ''}
+      ${act.length ? `<div class="seg sntabs">${act.map((s) => `<button type="button" class="btn${s === cur ? ' on' : ''}" data-snopen="${s.id}">🎯 ${esc(s.m.title)} <small>${snCount(s)}</small></button>`).join('')}</div>` : ''}
+      ${cur ? snDetail(cur) : ''}
+      ${act.length < SN_MAX ? `<section class="snnew">${act.length ? `<details class="fold" data-fold="snnew"${folds.snnew ? ' open' : ''}><summary>${icon('aim')}<span class="ft"><b>${t('Otro snipe')}</b><small>${t('buscalo acá o tocá 🎯 en cualquier mapa')}</small></span><i class="chev" aria-hidden="true"></i></summary><div class="fin">` : `<h2>${t('Elegí un mapa')} <small>${t('buscalo acá o tocá 🎯 en cualquier mapa')}</small></h2>
+        <p class="muted">${t('Snipear es marcar un mapa que no te sale y no soltarlo hasta cumplir tu objetivo. Yo te voy contando los tries, qué mejoraste y dónde te trabás.')}</p>`}
+        <div class="searchbar"><input id="snFind" placeholder="${t('Buscá un mapa por nombre, artista o dificultad…')}" autocomplete="off"></div><div id="snHits"></div>${act.length ? '</div></details>' : ''}</section>` : ''}
+      ${tro.length ? `<section><h2>${t('Vitrina de trofeos')} <small>${t('snipes cumplidos: {n}', { n: tro.length })}</small></h2><div class="sntros">${tro.map(snTrophy).join('')}</div></section>` : ''}`;
+    if (cur) { snRecs(cur); snRedo(cur).catch(() => {}); }
+    const find = $('#snFind');
+    let timer;
+    if (find) find.oninput = () => { clearTimeout(timer); timer = setTimeout(async () => {
+      const words = wordsOf(find.value), out = $('#snHits');
+      if (!words.length) { out.innerHTML = ''; return; }
+      const db = await loadDb().catch(() => null);
+      if (!db || !out.isConnected) return;
+      const hits = db.all.filter((m) => textOk(m, words)).sort((a, b) => (b.playcount ?? 0) - (a.playcount ?? 0)).slice(0, 8);
+      out.innerHTML = hits.length ? `<div class="maps">${hits.map((m) => mapCard(m)).join('')}</div>` : `<div class="empty">${t('No encontré ese mapa en la base.')}</div>`;
+    }, 250); };
+  }
+  document.addEventListener('click', async (e) => {
+    const on = (a) => e.target.closest(`[data-${a}]`), cur = () => snActive().find((s) => s.id === snOpen);
+    let b;
+    if ((b = on('snopen'))) { snOpen = b.dataset.snopen; if (psub === 'snipe' && !$('#view-perfil').hidden) renderSnipes(); return; }
+    if ((b = on('snnext'))) { const s = sn.list.find((x) => x.id === b.dataset.snnext); if (s) snNew({ ...s.m, md5: s.md5 }, SN_NEXT[s.goal], { from: s.done }); return; }
+    if ((b = on('sndrop'))) {
+      const s = sn.list.find((x) => x.id === b.dataset.sndrop);
+      if (!s || !confirm(s.done ? t('¿Sacar este trofeo de la vitrina? No se puede deshacer.') : t('¿Dejar este snipe? Se borran sus tries.'))) return;
+      sn.list = sn.list.filter((x) => x !== s); saveSn(); rpPrune().catch(() => {}); snRefresh(); return;
+    }
+    if ((b = on('sntry'))) { b.disabled = true; snWatch(b.dataset.snof, b.dataset.sntry).catch(() => notify(t('No pude abrir ese replay.'))).finally(() => { b.disabled = false; }); return; }
+    if ((b = on('sesplay'))) { b.disabled = true; sesWatch(Number(b.dataset.sesplay), b.dataset.sesmap).catch(() => notify(t('No pude abrir ese replay.'))).finally(() => { b.disabled = false; }); return; }
+    if (on('snplus')) { const s = cur(); if (s) { s.man.push(Date.now()); saveSn(); renderSnipes(); } return; }
+    if (on('snminus')) { const s = cur(); if (s) { s.man.pop(); saveSn(); renderSnipes(); } return; }
+    if (on('sndone')) { const s = cur(); if (s && confirm(t('¿Marcar como cumplido? Va a tu vitrina.'))) { snWin(s); renderSnipes(); } return; }
+    if ((b = on('snscan'))) {
+      const n = snActive().reduce((a, s) => a + s.tries.length, 0), k = sn.list.filter((s) => s.done).length;
+      b.disabled = true; b.textContent = t('Buscando…'); sn.scan = 0;
+      await snCatch();
+      if (n === snActive().reduce((a, s) => a + s.tries.length, 0) && k === sn.list.filter((s) => s.done).length) notify(t('No encontré tries nuevos de tus snipes.'));
+      snRefresh(); return;
+    }
+    if ((b = on('snup'))) {
+      const s = cur(), f = await pickOsr();
+      if (!s || !f) return;
+      b.disabled = true; b.textContent = t('Analizando {x}…', { x: f.name });
+      try {
+        const { rep, analysis } = await readAndAnalyze(await f.arrayBuffer()), n = s.tries.length, mine = me?.username ?? card?.user?.username;
+        histAdd([[rep, analysis]]);
+        if (s.tries.length === n && !s.done) notify(rep.md5 !== s.md5 ? t('Ese replay es de otro mapa: {x}.', { x: analysis.map.title }) : mine && !sameName(mine, rep.player) ? t('Ese replay es de {x}, no tuyo.', { x: rep.player }) : s.tries.some((x) => x.k === histKey(rep)) ? t('Ese try ya estaba anotado.') : t('Ese replay es de antes de empezar el snipe: no cuenta como try.'), 6000);
+      } catch (er) { notify(t('No pude analizar este replay: {x}', { x: er.message }), 6000); }
+      snRefresh(); return;
+    }
+    // 🎯 en una tarjeta: elegir el objetivo. Se abre después de este clic, si no el mismo clic la cierra.
+    if ((b = on('snipe'))) {
+      const s = snActive().find((x) => x.md5 === b.dataset.snipe);
+      if (s) { snOpen = s.id; if (location.hash === '#/perfil/snipe') { renderSnipes(); scrollTo({ top: 0 }); } else location.hash = '#/perfil/snipe'; return; }
+      setTimeout(() => snPick(b, b.dataset.snipe));
+    }
+  });
+  function snPick(btn, md5) {
+    const mods = new Set();
+    openMapPop(btn, `<div class="mpop-h">🎯 ${t('¿Cuál es tu objetivo?')}</div><div class="mpop-btns">
+      <button data-g="pass">${t('Pasarlo')}</button><button data-g="S">${t('Sacarle S')}</button><button data-g="SS">${t('Sacarle SS')}</button></div>
+      <div class="snmods"><span>${t('Pasarlo con mods')}</span>${['HD', 'HR', 'DT'].map((m) => `<button type="button" class="btn" data-gm="${m}">${m}</button>`).join('')}<button type="button" class="btn pri" data-g="mods" disabled>${t('Dale')}</button></div>
+      <form class="coladd"><input maxlength="${SN_TEXT}" placeholder="${t('Otro: escribí tu objetivo')}" aria-label="${t('Otro: escribí tu objetivo')}"><button class="btn">${t('Dale')}</button></form>
+      <p class="muted snrule">${t('Con NF, EZ o HT no cuenta como pasado.')}</p>`);
+    const pop = $('#mpop');
+    const go = async (goal, extra) => {
+      closeMapPop();
+      const m = await favMap(md5).catch(() => null);
+      if (!m) { notify(t('No pude guardar este mapa. Probá de nuevo en un rato.'), 5000); return; }
+      snNew(m, goal, extra);
+    };
+    pop.onclick = (e) => {
+      const gm = e.target.closest('[data-gm]');
+      if (gm) { const k = gm.dataset.gm; if (mods.has(k)) mods.delete(k); else mods.add(k); gm.classList.toggle('on', mods.has(k)); $('[data-g=mods]', pop).disabled = !mods.size; return; }
+      const g = e.target.closest('[data-g]')?.dataset.g;
+      if (g) go(g, g === 'mods' ? { mods: ['HD', 'HR', 'DT'].filter((x) => mods.has(x)).join('') } : {});
+    };
+    $('form', pop).onsubmit = (e) => { e.preventDefault(); const text = $('input', pop).value.trim(); if (text) go('custom', { text }); };
+  }
+
+  // ---------- sesiones: cuándo jugás, cómo rendís y cuándo conviene cortar ----------
+  // Partidas guardadas: [fecha, md5, precisión, misses, mods, fail, % del mapa, estrellas sin mods]. Salen de tu carpeta de osu!
+  // (app: las terminadas) y de osu! (últimas 24 h, con fails; por eso se van juntando acá).
+  const PL_KEY = 'osu-coach-plays', PL_MAX = 3000, SES_OFF = 'osu-coach-seswarn-off';
+  let plays = null, plVer = 0, plBusy = null, sesMemo = null, sesShown = 10, sesWarned = 0, recentAt = 0;
+  const playsLoad = () => (plays ??= (() => { try { const p = JSON.parse(localStorage.getItem(PL_KEY) || '[]'); return Array.isArray(p) ? p : []; } catch { return []; } })());
+  // La misma partida puede venir de los dos lados con unos segundos de diferencia.
+  const samePlay = (a, b, tol = 0.02) => a[1] === b[1] && a[3] === b[3] && Math.abs(a[0] - b[0]) < 18e4 && Math.abs(a[2] - b[2]) <= tol;
+  function addPlays(rows) {
+    const all = playsLoad(), by = new Map(), fresh = [];
+    for (const p of all) { const v = by.get(p[1]); if (v) v.push(p); else by.set(p[1], [p]); }
+    for (const p of rows) {
+      const v = by.get(p[1]) ?? [];
+      if (!p[0] || v.some((q) => samePlay(p, q))) continue;
+      v.push(p); by.set(p[1], v); all.push(p); fresh.push(p);
+    }
+    if (!fresh.length) return fresh;
+    all.sort((a, b) => a[0] - b[0]);
+    if (all.length > PL_MAX) all.splice(0, all.length - PL_MAX);
+    plVer++;
+    try { localStorage.setItem(PL_KEY, JSON.stringify(all)); } catch { /* sin lugar: se usan igual hasta que cierres */ }
+    snAuto(fresh);
+    return fresh;
+  }
+  const BITS = [[1, 'NF'], [2, 'EZ'], [8, 'HD'], [16, 'HR'], [32, 'SD'], [64, 'DT'], [256, 'HT'], [1024, 'FL'], [4096, 'SO']];
+  const myName = () => me?.username ?? card?.user?.username ?? null;
+  // Trae lo nuevo: de la carpeta (rápido) y de osu! (como mucho cada `every` ms, para no cargar al servidor).
+  function syncPlays(every = 6e4) {
+    return (plBusy ??= (async () => {
+      const got = [];
+      if (state.local) {
+        const have = playsLoad(), from = Number(localStorage.getItem('osu-coach-plays-at')) || 0;
+        const { plays: rows = [] } = await fetch(apiUrl(`plays?since=${have.length ? from : 0}`)).then((r) => r.json()).catch(() => ({}));
+        // En una compu pueden jugar varios: si no sabemos quién sos, el que más partidas tiene.
+        const n = {};
+        for (const r of rows) n[r[2].toLowerCase()] = (n[r[2].toLowerCase()] ?? 0) + 1;
+        const who = (myName() ?? Object.entries(n).sort((a, b) => b[1] - a[1])[0]?.[0] ?? '').toLowerCase();
+        got.push(...rows.filter((r) => r[2].toLowerCase() === who && r[3] + r[4] + r[5] + r[6] > 0).map(([d, md5, , a, b, c, x, mods]) =>
+          [d, md5, Math.round((1e4 * (6 * a + 2 * b + c)) / (6 * (a + b + c + x))) / 100, x, BITS.filter(([k]) => mods & k).map(([, m]) => m).join(''), 0, 100, null]));
+        if (rows.length) localStorage.setItem('osu-coach-plays-at', String(Math.max(...rows.map((r) => r[0]))));
+      }
+      const id = me?.id ?? card?.user?.id ?? myName();
+      if (id && Date.now() - recentAt > every) {
+        recentAt = Date.now();
+        const j = await fetch(apiUrl(`recent/${encodeURIComponent(id)}`)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+        if (j?.plays) {
+          // El reloj de tu compu puede no coincidir con el de osu!: se corrige con las partidas que están en los dos lados.
+          const mine = [...playsLoad(), ...got].filter((q) => q[0] > Date.now() - 48 * 36e5);
+          const dif = j.plays.flatMap((p) => { const q = p[5] ? null : mine.find((x) => !x[5] && x[1] === p[1] && x[3] === p[3] && Math.abs(x[2] - p[2]) <= 0.02 && Math.abs(x[0] - p[0]) < 36e5); return q ? [q[0] - p[0]] : []; }).sort((a, b) => a - b);
+          const skew = dif[dif.length >> 1] ?? 0;
+          got.push(...j.plays.map((p) => [p[0] + skew, ...p.slice(1)]));
+        }
+      }
+      return addPlays(got);
+    })().finally(() => { plBusy = null; }));
+  }
+  // Los fails que osu! registró en un mapa que estás snipeando suman como try (sin análisis: para eso hace falta el replay).
+  // En la app, las partidas terminadas llegan con su replay; en la web cuentan también desde acá.
+  function snAuto(rows) {
+    let any = false;
+    for (const [d, md5, acc, mi, mods, f, p] of rows) {
+      if (!f && state.local) continue;
+      const s = snActive().find((x) => x.md5 === md5);
+      if (!s || d < s.start || d <= (s.from ?? 0) || s.tries.some((x) => Math.abs(x.d - d) < 18e4 && x.mi === mi)) continue;
+      const i = s.man.findIndex((m) => Math.abs(m - d) < 18e4);
+      if (i >= 0) s.man.splice(i, 1); // ya lo habías anotado con +1
+      const c = f || mi ? '' : acc >= 100 ? 'SS' : acc >= 95 ? 'S' : '';
+      const x = { k: `osu|${d}`, d, acc: r1(acc), mi, p: f ? p : 100, mods: mods || 'NM', auto: 1, ...(f && { f: 1 }), ...(c && { r: c }), x: [] };
+      s.tries.push(x); s.tries.sort((a, b) => a.d - b.d);
+      if (s.tries.length > SN_TRIES) s.tries.shift();
+      any = true;
+      if (snMet(s, x)) snWin(s, d);
+    }
+    if (any) { saveSn(); snRefresh(); }
+  }
+
+  // Todo junto, con estrellas y comparado con lo tuyo. Se guarda hasta que haya partidas nuevas.
+  function sesData(db) {
+    const h = histLoad(), key = `${plVer}|${h.length}|${db.all.length}`;
+    if (sesMemo?.key === key) return sesMemo;
+    const seen = new Map(), rows = [...playsLoad()];
+    for (const p of rows) { const v = seen.get(p[1]); if (v) v.push(p); else seen.set(p[1], [p]); }
+    const own = new Map(); // estrellas de lo que analizaste (sirve para mapas que no están en la base)
+    for (const e of h) {
+      if (e.md5 && e.st) own.set(`${e.md5}|${normMods(e.mods)}`, e.st);
+      if (!isMe(e.p ?? '')) continue;
+      const p = [e.d, e.md5, e.acc, e.mi, e.mods === 'NM' ? '' : e.mods ?? '', e.f ? 1 : 0, 100, null];
+      if (!(seen.get(e.md5) ?? []).some((q) => samePlay(p, q, 0.06))) rows.push(p);
+    }
+    const list = rows.map(([d, md5, acc, mi, mods, f, p, st0]) => {
+      const m = db.byMd5.get(md5), mk = normMods(mods), odd = /EZ|HT/.test(mods) || (/HR/.test(mods) && /DT|NC/.test(mods));
+      const st = odd ? null : (m && mapFor(m, mk)?.stars) ?? own.get(`${md5}|${mk}`) ?? (hasDT(mk) || hasHR(mk) ? null : st0);
+      return { d, md5, acc, mi, mods, f, p, st, m };
+    });
+    const sessions = L.splitSessions(L.ratePlays(list));
+    return (sesMemo = { key, sessions, habits: L.habits(sessions), n: list.length });
+  }
+  const sesTitle = (p) => (p.m ? `${p.m.title} [${p.m.version}]` : t('un mapa que no está en la base'));
+  function sesText(w) {
+    if (!w) return '';
+    if (w.id === 'repeat') return t('Jugaste {x} {n} veces seguidas y venís bajando. Cambiá de mapa o cortá 10 minutos.', { x: sesTitle(w.play), n: w.n });
+    if (w.id === 'fails') return t('Fallaste {n} de tus últimos {m} mapas. Tomate un descanso o bajá un poco la dificultad.', { n: w.n, m: w.of });
+    if (w.id === 'worse') return t('Tus últimos mapas salieron {x} puntos de precisión por debajo de lo tuyo. Buen momento para cortar.', { x: f1(w.drop) });
+    return w.at ? t('Llevás {n} minutos. Vos solés empezar a bajar cerca de los {m}: cortá mientras venís bien.', { n: w.min, m: w.at }) : t('Llevás {n} minutos seguidos. Pará un rato: tomá agua y estirá las manos.', { n: w.min });
+  }
+  const sesNow = (D) => L.sessionWarning(D.sessions.at(-1), D.habits, Date.now());
+  // Cartel suave (app): después de un mapa, como mucho uno cada 30 minutos.
+  // En segundo plano es una notificación de Windows, y solo si recién terminaste un mapa: nunca en medio de uno.
+  async function sesCheck(justPlayed = false) {
+    if (state.bg && !justPlayed) return;
+    if (localStorage.getItem(SES_OFF) || Date.now() - sesWarned < 30 * 6e4) return;
+    const db = await loadDb().catch(() => null), w = db && sesNow(sesData(db));
+    if (!w) return;
+    sesWarned = Date.now();
+    if (state.bg) { winDo('notify', { title: t('¿Un descanso?'), text: sesText(w) }); return; }
+    $('#sesWarn')?.remove();
+    document.body.insertAdjacentHTML('beforeend', `<div id="sesWarn" class="playcard seswarn" role="status"><button class="x" title="${t('Cerrar')}" aria-label="${t('Cerrar')}">✕</button>
+      <small>${t('¿Un descanso?')}</small><p>${esc(sesText(w))}</p><div class="colbar"><a class="btn" href="#/perfil/sesiones">${t('Ver mi sesión')}</a><button class="linkbtn off">${t('No avisarme más')}</button></div></div>`);
+    const c = $('#sesWarn');
+    c.onclick = (e) => {
+      if (e.target.closest('.off')) { localStorage.setItem(SES_OFF, '1'); notify(t('Listo. Lo podés volver a prender en Perfil → Sesiones.'), 5000); if (psub === 'sesiones') renderSessions(); }
+      if (e.target.closest('.off,.x,a')) c.remove();
+    };
+    setTimeout(() => c.remove(), 30000);
+  }
+  // La app mira cada tanto si osu! registró algo nuevo (los fails no dejan replay): seguido si estás jugando, si no cada 15 minutos.
+  function watchSessions() {
+    const last = playsLoad().at(-1)?.[0] ?? 0;
+    setTimeout(async () => {
+      if ((await syncPlays(15e4).catch(() => [])).length) { sesCheck().catch(() => {}); sesRefresh(); }
+      watchSessions();
+    }, Date.now() - last < 40 * 6e4 ? 3 * 6e4 : 15 * 6e4);
+  }
+  const sesRefresh = () => { if (!$('#view-perfil').hidden && psub === 'sesiones') renderSessions(); };
+
+  const sesPts = (x) => (x == null ? '—' : `${x >= 0 ? '+' : '−'}${f1(Math.abs(x))}`);
+  // El replay de una partida: si es de un snipe, el guardado; si no, el de tu carpeta de osu!.
+  const sesTry = (d, md5, mi) => { for (const s of sn.list) if (s.md5 === md5) { const x = s.tries.find((y) => !y.auto && y.mi === mi && Math.abs(y.d - d) < 18e4); if (x) return { s, x }; } return null; };
+  async function sesWatch(d, md5) {
+    const p = sesMemo?.sessions.flatMap((s) => s.plays).find((x) => x.d === d && x.md5 === md5);
+    if (!p) return;
+    const own = sesTry(d, md5, p.mi), bytes = own ? await rpFind(own.s, own.x) : await rpFolder(md5, p.m?.version, p);
+    if (!bytes) { notify(p.f ? t('De este fail no hay replay: osu! solo me dio el resultado. La próxima guardalo con F2.') : t('No encontré el replay de esta partida en tu carpeta de osu!.'), 5000); return; }
+    await rpOpen(bytes, sesTitle(p), own?.x.e, 'sesiones', t('← Volver a Sesiones'));
+  }
+  // Una barra por partida: para arriba, mejor que lo tuyo; para abajo, peor. Fail: rojo entero.
+  const sesBars = (s, big) => `<div class="sesbars${big ? ' big' : ''}">${s.plays.slice(-60).map((p) => {
+    const h = p.f ? 50 : p.r == null ? 4 : Math.max(5, (Math.min(6, Math.abs(p.r)) / 6) * 50), up = !p.f && p.r > 0;
+    const tip = `${new Date(p.d).toLocaleTimeString(window.I18N.lang, { hour: '2-digit', minute: '2-digit' })} · ${sesTitle(p)}${p.st ? ` ★${f1(p.st)}` : ''}${p.mods ? ` ${p.mods}` : ''} · ${p.f ? t('fail al {p}%', { p: p.p }) : `${f1(p.acc)}% · ${p.mi}✕`}${p.r == null ? '' : ` · ${sesPts(p.r)}`}`;
+    const go = state.local || sesTry(p.d, p.md5, p.mi), el = go ? 'button' : 'i';
+    return `<${el}${go ? ` type="button" data-sesplay="${p.d}" data-sesmap="${p.md5}"` : ''} data-sesbar="${p.d}|${p.md5}" aria-label="${esc(tip)}"><b class="${p.f ? 'f' : p.r == null ? 'na' : up ? 'up' : 'dn'}" style="height:${h}%;${up ? 'bottom' : 'top'}:50%"></b></${el}>`;
+  }).join('')}</div>`;
+  // La tarjetita de una barra: el mapa, cómo te fue y sus datos (con los mods que usaste).
+  function sesPop(bar) {
+    $('#sesPop')?.remove();
+    const [d, md5] = bar?.dataset.sesbar.split('|') ?? [], p = bar && sesMemo?.sessions.flatMap((s) => s.plays).find((x) => x.d === Number(d) && x.md5 === md5);
+    if (!p) return;
+    const m = p.m && (mapFor(p.m, normMods(p.mods)) ?? p.m), odd = /EZ|HT/.test(p.mods), col = p.r == null ? 'text' : p.r > 0 ? 'ok' : 'meh';
+    const cell = (v, k, c = 'text') => `<span><b style="color:var(--${c})">${v}</b><small>${k}</small></span>`;
+    document.body.insertAdjacentHTML('beforeend', `<div id="sesPop" class="sespop" aria-hidden="true">
+      <div class="top"${p.m?.setId ? ` style="background-image:url('${cover(p.m.setId)}')"` : ''}><div class="bd">${p.st ? starBadge(p.st) : ''}${p.mods ? `<span class="tag mods">${esc(p.mods)}</span>` : ''}<time>${new Date(p.d).toLocaleTimeString(window.I18N.lang, { hour: '2-digit', minute: '2-digit' })}</time></div>
+        <b class="tt">${esc(p.m?.title ?? sesTitle(p))}</b>${p.m ? `<small>${esc(p.m.artist)} · [${esc(p.m.version)}]</small>` : ''}</div>
+      <div class="res">${p.f ? cell(t('Fail'), t('al {p}% del mapa', { p: p.p }), 'miss') : cell(`${f1(p.acc)}%`, t('precisión'))}${cell(p.mi, t('misses'))}${p.f ? '' : cell(sesPts(p.r), t('contra lo tuyo'), col)}</div>
+      ${m && !odd ? `<div class="dat"><span>${mmss(m.length)}</span><span>${Math.round(m.bpm)} BPM</span><span>AR ${f1(m.ar)}</span><span>CS ${f1(m.cs)}</span><span>OD ${f1(m.od)}</span></div>` : ''}
+      ${bar.dataset.sesplay ? `<div class="go">▶ ${matchMedia('(hover: none)').matches ? t('Tocá de nuevo para ver el replay') : t('Clic para ver el replay')}${p.f ? ` ${t('(si lo guardaste)')}` : ''}</div>` : ''}</div>`);
+    const el = $('#sesPop'), b = bar.getBoundingClientRect(), w = el.offsetWidth, h = el.offsetHeight;
+    el.style.left = `${Math.max(10, Math.min(document.documentElement.clientWidth - w - 10, b.left + b.width / 2 - w / 2))}px`;
+    el.style.top = `${b.bottom + 10 + h < innerHeight ? b.bottom + 10 : Math.max(10, b.top - h - 10)}px`;
+    el.dataset.of = bar.dataset.sesbar;
+  }
+  const barOf = (e) => e.target.closest?.('[data-sesbar]');
+  document.addEventListener('pointerover', (e) => { if (e.pointerType === 'touch') return; const b = barOf(e); if (b ? $('#sesPop')?.dataset.of !== b.dataset.sesbar : $('#sesPop')) sesPop(b); });
+  document.addEventListener('focusin', (e) => { const b = barOf(e); if (b?.matches(':focus-visible')) sesPop(b); });
+  document.addEventListener('focusout', (e) => { if (barOf(e)) sesPop(); });
+  // En el celu no hay "pasar por arriba": el primer toque muestra la tarjetita y el segundo abre el replay.
+  document.addEventListener('click', (e) => {
+    const b = barOf(e), seen = b && $('#sesPop')?.dataset.of === b.dataset.sesbar;
+    if (b && !seen && matchMedia('(hover: none)').matches) { e.stopPropagation(); sesPop(b); } else sesPop();
+  }, true);
+  window.addEventListener('scroll', () => sesPop(), { passive: true });
+  window.addEventListener('hashchange', () => sesPop());
+  const sesDur = (m) => (m >= 60 ? t('{h} h {m} min', { h: Math.floor(m / 60), m: m % 60 }) : t('{m} min', { m }));
+  function sesHabits(h) {
+    const total = h.bins.reduce((a, b) => a + b.n, 0), few = total < 100, rep = h.repeat[0], rep2 = h.repeat[1];
+    const long = h.bins.filter((b) => b.n >= 20).at(-1), part = (p) => t({ madrugada: 'a la madrugada', mañana: 'a la mañana', tarde: 'a la tarde', noche: 'a la noche' }[p]);
+    const wait = t('Todavía son pocas partidas para saberlo.');
+    const box = (ic, title, text, extra = '') => `<div class="habit">${icon(ic)}<div><h4>${title}</h4><p>${text}</p>${extra}</div></div>`;
+    const mx = Math.max(1, ...h.bins.filter((b) => b.n >= 20).map((b) => Math.abs(b.r)));
+    const bins = few ? '' : `<div class="hbins">${h.bins.filter((b) => b.n >= 20).map((b) => `<span title="${esc(t('{n} partidas', { n: b.n }))}: ${sesPts(b.r)}"><i><b class="${b.r >= 0 ? 'up' : 'dn'}" style="height:${Math.max(4, (Math.abs(b.r) / mx) * 48)}%;${b.r >= 0 ? 'bottom' : 'top'}:50%"></b></i><small>${b.to > 1e6 ? `${b.from}+` : `${b.from}-${b.to}`}</small></span>`).join('')}</div><small class="muted">${t('minutos desde que empezaste')}</small>`;
+    return `<div class="panel habits">
+      ${box('tired', t('Cansancio'), few ? wait : h.tired ? t('Después de los <b>{m} minutos</b> tu precisión baja {x} puntos. Conviene cortar cerca de ahí.', { m: h.tired.min, x: f1(h.tired.drop) }) : t('No se nota que te canses: rendís parecido hasta los {m} minutos, por lo menos.', { m: long?.to > 1e6 ? long.from : long?.to ?? 0 }), bins)}
+      ${box('flame', t('Entrar en calor'), few ? wait : h.warm ? t('Tus <b>2 primeros mapas</b> salen {x} puntos peor que el resto. Empezá con algo fácil antes de ir a lo tuyo.', { x: f1(h.warm.drop) }) : t('Arrancás bien desde el primer mapa: no se ve diferencia con el resto de la sesión.'))}
+      ${box('clock', t('Horario'), few ? wait : h.hour ? t('Rendís mejor <b>{a}</b>: {x} puntos más que {b}.', { a: part(h.hour.best), b: part(h.hour.worst), x: f1(h.hour.diff) }) : t('No hay un horario que te rinda claramente mejor.'))}
+      ${box('repeat', t('Repetir un mapa'), rep.n < 20 ? wait : rep.r > 2 * rep.se && rep.r >= 0.3 ? t('Te sirve: al 2º y 3er intento seguido sacás <b>{x} puntos más</b> que en el primero.', { x: f1(rep.r) }) + (rep2.n >= 20 ? ` ${t('Del 4º al 6º, {x} puntos.', { x: sesPts(rep2.r) })}` : '') : rep.r < -2 * rep.se ? t('No te sirve: al repetir enseguida sacás {x} puntos menos que en el primero.', { x: f1(-rep.r) }) : t('Repetir enseguida no te cambia la precisión: probá alternar con otro mapa.'))}
+    </div>`;
+  }
+  async function renderSessions() {
+    const box = $('#sesBox');
+    if (!box.innerHTML) box.innerHTML = skeletonCards(2);
+    const db = await loadDb().catch(() => null);
+    if (!db) { box.innerHTML = `<div class="empty">${t('No pude cargar la base de mapas. Probá de nuevo en un rato.')}</div>`; return; }
+    const { sessions, habits, n } = sesData(db), s = sessions.at(-1);
+    const src = state.local ? (myName() ? '' : t('Buscá tu usuario en Análisis o iniciá sesión: así también cuento tus fails.'))
+      : myName() ? t('osu! solo muestra las últimas 24 horas: entrá seguido para no perder partidas. La app lee todas las que tenés guardadas en tu compu.')
+      : t('Iniciá sesión con osu! y acá aparecen tus partidas de las últimas 24 horas, con fails. La app lee todas las que tenés guardadas en tu compu.');
+    if (!s) { box.innerHTML = `${warmRow()}<div class="empty">${plBusy ? t('Leyendo tus partidas…') : `${t('Todavía no hay partidas para mostrar.')} ${src}`}</div>`; return; }
+    const live = Date.now() - s.end < L.SESSION_GAP, w = live && sesNow({ sessions, habits }), day = (d) => new Date(d).toLocaleDateString(window.I18N.lang, { weekday: 'short', day: 'numeric', month: 'short' });
+    const hm = (d) => new Date(d).toLocaleTimeString(window.I18N.lang, { hour: '2-digit', minute: '2-digit' });
+    const row = (x) => `<div class="sesrow"><span class="when"><b>${day(x.start)}</b><small>${hm(x.start)} · ${sesDur(x.min)}</small></span><span class="n">${t('mapas: {n}', { n: x.plays.length })}${x.fails ? `<small>${t('fails: {n}', { n: x.fails })}</small>` : ''}</span>${sesBars(x)}<b class="r ${x.r > 0.3 ? 'up' : x.r < -0.3 ? 'dn' : ''}" title="${t('Puntos de precisión contra lo que solés sacar')}">${sesPts(x.r)}</b></div>`;
+    const old = sessions.slice(0, -1).reverse();
+    box.innerHTML = `${warmRow()}<div class="panel"><div class="farmh"><h2>${live ? t('Tu sesión de ahora') : t('Tu última sesión')} <small>${day(s.start)} · ${hm(s.start)}</small></h2></div>
+        <div class="chips"><span class="chip"><b>${t('TIEMPO')}</b>${sesDur(s.min)}</span><span class="chip"><b>${t('MAPAS')}</b>${s.plays.length}</span><span class="chip"><b>${t('FAILS')}</b>${s.fails}</span><span class="chip" title="${t('Puntos de precisión contra lo que solés sacar')}"><b>${t('CONTRA LO TUYO')}</b>${sesPts(s.r)}</span></div>
+        ${w ? `<div class="note snburn" style="margin-top:14px">⏸️ ${esc(sesText(w))}</div>` : ''}${sesBars(s, true)}
+        <div class="legend"><span><i style="background:var(--ok)"></i>${t('mejor que lo tuyo')}</span><span><i style="background:var(--meh)"></i>${t('peor que lo tuyo')}</span><span><i style="background:var(--miss)"></i>${t('fail')}</span></div>
+        <p class="muted snhow">${t('Cada barra es una partida, comparada con lo que solés sacar en mapas de estrellas parecidas.')} ${state.local ? t('Tocá una para ver el replay.') : ''} ${src}</p></div>
+      <section><h2>${t('Tus hábitos')} <small>${t('con {n} partidas', { n })}</small></h2>${sesHabits(habits)}</section>
+      ${state.desktop ? `<label class="seswitch"><input type="checkbox" id="sesOn"${localStorage.getItem(SES_OFF) ? '' : ' checked'}> ${t('Avisarme cuando convenga cortar (como mucho cada 30 minutos)')}</label>` : ''}
+      ${old.length ? `<section>${foldBox({ id: 'sesold', ico: 'chart', name: t('Sesiones anteriores'), tag: ['', old.length], open: true, body: `<div class="seslist">${old.slice(0, sesShown).map(row).join('')}</div>${old.length > sesShown ? `<div class="more"><button class="btn" id="sesMore">${t('Mostrar más')}</button></div>` : ''}` })}</section>` : ''}`;
+    if ($('#sesMore')) $('#sesMore').onclick = () => { sesShown += 20; renderSessions(); };
+    if ($('#sesOn')) $('#sesOn').onchange = (e) => { if (e.target.checked) localStorage.removeItem(SES_OFF); else localStorage.setItem(SES_OFF, '1'); };
+  }
+
+  // ---------- tu perfil: cabecera y resumen ----------
+  // La cabecera sale de la última vez que se cargó TU perfil, así aparece al toque y también sin conexión.
+  const CARD_KEY = 'osu-coach-mycard', PSUBS = ['resumen', 'analisis', 'favoritos', 'snipe', 'sesiones'];
+  let card = null, psub = 'resumen', seenUser = null; // seenUser: el jugador que se ve en Análisis
+  try { card = JSON.parse(localStorage.getItem(CARD_KEY) || 'null'); } catch { card = null; }
+  const sameName = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+  const myCard = () => (card?.user && (!me || sameName(me.username, card.user.username)) ? card : null);
+  const isMe = (name) => (me?.username ? sameName(me.username, name) : sameName(myHist().me, name) || sameName(card?.user?.username, name));
+  function saveCard(user, scores) {
+    const pick = (o, ks) => Object.fromEntries(ks.map((k) => [k, o[k]]));
+    card = { user: pick(user, ['id', 'username', 'avatar', 'cover', 'pp', 'rank', 'country', 'countryRank', 'acc', 'playcount']),
+      top: scores.slice(0, 5).map((s) => ({ ...pick(s, ['artist', 'title', 'version', 'stars', 'acc', 'misses', 'pp', 'setId', 'beatmapId']), mods: modsOf(s), md5: s.map?.md5 ?? s.md5 })) };
+    try { localStorage.setItem(CARD_KEY, JSON.stringify(card)); } catch { /* sin lugar: se ve igual hasta que cierres */ }
+  }
+  const heroHtml = (user, top, lv = null) => `
+    <div class="hero" style="margin-top:20px">
+      <div class="bg" style="background-image:url('${esc(user.cover)}')"></div>
+      <div class="in" style="grid-template-columns:auto 1fr auto">
+        <div class="thumb" style="width:130px;border-radius:50%;background-image:url('${esc(user.avatar)}')"></div>
+        <div>
+          <h1>${esc(user.username)}</h1>
+          <div class="chips">
+            <span class="chip"><b>PP</b>${cnt(Math.round(user.pp))}</span>
+            <span class="chip"><b>${t('RANK')}</b>${cnt(user.rank, 0, '#')}</span>
+            <span class="chip"><b>${esc(user.country)}</b>${cnt(user.countryRank, 0, '#')}</span>
+            <span class="chip"><b>${t('PRECISIÓN')}</b>${cnt(user.acc, 2, '', '%')}</span>
+            <span class="chip"><b>${t('PARTIDAS')}</b>${cnt(user.playcount)}</span>
+            ${lv ? `<span class="chip"><b>${t('TU NIVEL')}</b>★${f1(lv)}</span>` : ''}
+          </div>
+        </div>
+        ${top ? `<div class="result"><div class="muted" style="font-weight:800">${t('Top play')}</div><div class="acc">${cnt(Math.round(top.pp), 0, '', 'pp')}</div><div class="combo">${esc(top.title)}</div></div>` : ''}
+      </div>
+    </div>`;
+  function renderMine(fresh = false) {
+    const c = myCard(), head = $('#uHead');
+    // En Análisis, si estás mirando a otro jugador, arriba va el suyo (lo pone renderProfile).
+    head.hidden = !c || (psub === 'analisis' && !!seenUser && !isMe(seenUser));
+    head.innerHTML = c ? heroHtml(c.user, c.top[0], baseLevel()?.stars) : '';
+    if (c && fresh) countUp(head);
+    $('#uSearch').hidden = psub === 'favoritos' || psub === 'snipe' || psub === 'sesiones' || (psub === 'resumen' && !!c);
+    $('#uSearch h2').hidden = !!c;
+    for (const s of PSUBS) $(`#sub-${s}`).hidden = s !== psub;
+    $$('#profTabs [data-psub]').forEach((a) => a.classList.toggle('on', a.dataset.psub === psub));
+    showFavCount();
+    if (psub === 'resumen') renderResumen();
+    if (psub === 'favoritos') renderFavs();
+    if (psub === 'snipe') { renderSnipes(); if (!state.db && snActive().length) loadDb().then(snRefresh).catch(() => {}); snCatch(); syncPlays().catch(() => {}); }
+    if (psub === 'sesiones') { const p = syncPlays().catch(() => []); renderSessions(); p.then(() => sesRefresh()); }
+  }
+  // Tu BPM por estilo (src/speed.js): sale solo de tu top 100 y se puede corregir. { u, auto: { tap, jump }, man: { tap, jump } }
+  const SP_KEY = 'osu-coach-bpm';
+  let sp = null;
+  try { sp = JSON.parse(localStorage.getItem(SP_KEY) || 'null'); } catch { sp = null; }
+  const spStore = () => { try { localStorage.setItem(SP_KEY, JSON.stringify(sp)); } catch { /* sin lugar: vale hasta que cierres */ } };
+  function spSave(u, auto) { if (auto) { sp = { u, auto, man: sameName(sp?.u, u) ? sp.man ?? {} : {} }; spStore(); } }
+  // Lo que usan las recomendaciones. Si corregiste los saltos, se corre igual con y sin DT.
+  const spUse = (auto, man = {}) => (auto ? { tap: man.tap ?? auto.tap.v, nm: auto.jump.nm, dt: auto.jump.dt, k: man.jump ? man.jump / auto.jump.v : 1 } : null);
+  const mySp = () => (sp && (!me || sameName(me.username, sp.u)) ? spUse(sp.auto, sp.man) : null);
+  // Si todavía no hay (nunca abriste tu Análisis con esta versión), se calcula solo al entrar a Resumen. Una vez por visita.
+  let spTried = null;
+  async function spAuto() {
+    const u = myCard()?.user;
+    if (!u || mySp() || spTried === u.username || !state.online) return;
+    spTried = u.username;
+    const r = await fetchOsu(`user/${encodeURIComponent(u.username)}`, () => {});
+    if (!r.ok) return;
+    const [{ scores }, db] = [await r.json(), await loadDb()];
+    const rows = scores.map((s) => ({ m: db.byId.get(s.beatmapId) ?? db.byMd5.get(s.md5), s })).filter((x) => x.m?.style);
+    if (mySp() || !sameName(myCard()?.user?.username, u.username)) return; // mientras tanto se cargó tu Análisis o cambiaste de cuenta
+    spSave(u.username, L.styleBpm(rows.map(({ m, s }) => ({ bpm: m.bpm, rate: rateOf(modsOf(s)), style: m.style }))));
+    fillLevel(); spShow(); spRecs();
+  }
+  // Una fila finita. full (Resumen): dice también de dónde sale cada número.
+  function spInner(full) {
+    if (!mySp()) { spAuto().catch(() => {}); return ''; }
+    const lim = full && L.streamLimit(myHist().mine.map((e) => e.sr));
+    const one = (k, name) => {
+      const a = sp.auto[k], m = sp.man[k], v = m ?? a.v, dt = t('con DT, mapas de ~{b}', { b: Math.round((k === 'tap' ? v : bpmFor('jumps', { bpm: a.v, sp: mySp() }, 'DT')) / 1.5) });
+      const from = m ? t('lo pusiste vos') : a.est ? t('estimado: hay pocos mapas así en tu top ({n})', { n: a.n }) : t('de {n} mapas de tu top', { n: a.n });
+      return `<div class="spi" title="${esc(`${from} · ${dt}`)}"><span class="k">${name}</span><button type="button" data-spd="${k}:-1" aria-label="${esc(t('Bajar el BPM'))}">−</button><b>${v}</b><button type="button" data-spd="${k}:1" aria-label="${esc(t('Subir el BPM'))}">+</button>${m ? `<button type="button" class="linkb" data-spd="${k}:0">${t('volver a {b}', { b: a.v })}</button>` : ''}${full ? `<small>${from} · ${dt}</small>` : ''}</div>`;
+    };
+    return `<div class="spbar${full ? ' full' : ''}">${full ? '' : `<span class="spt">${t('Tu velocidad')} <small>BPM</small></span>`}${one('jump', t('Saltos'))}${one('tap', t('Streams y bursts'))}${lim ? `<p class="lim">${t('Desde los {b} BPM te vas quedando atrás ({a} de {n} streams)', { b: lim.bpm, a: lim.behind, n: lim.n })}</p>` : ''}</div>`;
+  }
+  const spBox = (full = false) => `<div class="spbox" data-full="${full ? 1 : ''}">${spInner(full)}</div>`;
+  const spShow = () => { $$('.spbox').forEach((x) => { x.innerHTML = spInner(!!x.dataset.full); }); if (!$('#sub-resumen').hidden && !$('.spbox', $('#sub-resumen'))) renderResumen(); };
+  // Cambió tu BPM: se rearman tus listas de mapas que ya están en pantalla (level.own), con los mods y las cartillas como estaban.
+  function spRecs() {
+    for (const sec of new Set($$('.focus[data-rec]').map((f) => f.closest('section')))) {
+      const block = recBlocks[Number($('.focus', sec).dataset.rec.split(':')[0])], base = block.orig ?? block;
+      if (!base.level.own) continue;
+      Object.assign(base, { fresh: true }).level.sp = mySp();
+      const was = $$('.focus', sec).flatMap((f, i) => (f.open ? [i] : [])), at = sec.contains(document.activeElement) && document.activeElement.dataset.spd;
+      const list = recsWith(block, block.mods), box = sec.parentElement, i = [...box.children].indexOf(sec);
+      if (!list.length) continue;
+      list[0].block.onMods = block.onMods;
+      sec.outerHTML = recSections(list, block.title, block.sub, block.emptyMsg, was);
+      if (at) $(`[data-spd="${at}"]`, box.children[i])?.focus({ preventScroll: true }); // para seguir con el teclado
+    }
+  }
+  let spTimer = null;
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-spd]');
+    if (!b || !sp) return;
+    const [k, d] = b.dataset.spd.split(':'), a = sp.auto[k].v, v = sp.man[k] ?? a, up = Number(d), box = b.closest('.spbox');
+    const next = !up ? a : Math.max(60, Math.min(400, up > 0 ? Math.floor(v / 5) * 5 + 5 : Math.ceil(v / 5) * 5 - 5)); // de a 5, en números redondos
+    if (next === a) delete sp.man[k]; else sp.man[k] = next;
+    spStore(); spShow(); fillLevel();
+    $(`[data-spd="${b.dataset.spd}"]`, box)?.focus({ preventScroll: true });
+    clearTimeout(spTimer); spTimer = setTimeout(spRecs, 350); // si tocás varias veces seguidas, una sola vuelta
+  });
+  function renderResumen() {
+    const c = myCard(), last = favList().reverse().slice(0, 4);
+    if (favs.length && !state.db) loadDb().then(() => { if (!$('#sub-resumen').hidden) renderResumen(); }).catch(() => {});
+    const row = (s) => `<tr><td class="ttl">${esc(s.artist)} - ${esc(s.title)} <span class="muted">[${esc(s.version)}]</span></td><td>${esc(s.mods.join('') || 'NM')}</td><td>${f2(s.stars)}</td>
+      <td>${(s.acc * 100).toFixed(2)}%</td><td style="color:${s.misses ? 'var(--miss)' : 'var(--ok)'}">${s.misses}</td><td style="color:var(--pink);font-weight:900">${Math.round(s.pp)}</td><td>${s.md5 ? favBtn(s.md5, 'inrow') : ''}</td></tr>`;
+    const act = snActive(), tro = snTrophies();
+    $('#sub-resumen').innerHTML = `
+      <section><div class="farmh"><h2>${t('Tus snipes')} <small>${t('los mapas que no soltás hasta cumplir')}</small></h2><a class="btn" href="#/perfil/snipe">${act.length ? t('Ver tus snipes') : t('🎯 Empezar uno')}</a></div>
+        ${act.length ? `<div class="snminis">${act.map(snMini).join('')}</div>` : ''}${tro.length ? `<div class="sntros">${tro.slice(0, 3).map(snTrophy).join('')}</div>` : ''}${act.length || tro.length ? '' : `<div class="empty">${t('Marcá un mapa que no te sale y no lo sueltes hasta pasarlo.')}</div>`}</section>
+      <section><div class="farmh"><h2>${t('Mapas favoritos')} <small>${t('los últimos que agregaste')}</small></h2>${favs.length ? `<a class="btn" href="#/perfil/favoritos">${t('Ver todos ({n})', { n: favs.length })}</a>` : ''}</div>
+        ${last.length ? `<div class="maps">${last.map(({ m }) => mapCard(m)).join('')}</div>` : `<div class="empty">${t('Todavía no tenés favoritos. Tocá el ♡ en la tapa de cualquier mapa y aparece acá.')}</div>`}</section>
+      ${mySp() ? `<section><h2>${t('Tu velocidad')} <small>${t('cada recomendación usa la suya')}</small></h2>${spBox(true)}</section>` : (spAuto().catch(() => {}), '')}
+      ${c?.top.length ? `<section><div class="farmh"><h2>${t('Tus mejores jugadas')}</h2><a class="btn" href="#/perfil/analisis">${t('Ver tu análisis')}</a></div>
+        <div class="panel" style="padding:8px 12px"><table class="rtab"><thead><tr><th>${t('Mapa')}</th><th>${t('Mods')}</th><th>★</th><th>${t('Precisión')}</th><th>${t('Misses')}</th><th>pp</th><th></th></tr></thead><tbody>${c.top.map(row).join('')}</tbody></table></div></section>` : ''}`;
+  }
+
   // Previews de audio y "parecidos" desde cualquier tarjeta
   let preview = null;
+  const stopPreview = () => { preview?.pause(); preview = null; $$('.play').forEach((b) => { b.textContent = '▶'; b.classList.remove('on'); }); };
   document.addEventListener('click', (e) => {
     const p = e.target.closest('.play');
     if (p) {
@@ -921,11 +2035,64 @@
   // ---------- render del análisis ----------
   // ---------- aim y ritmo: siempre a la vista, aunque no llegue a ser un problema ----------
   // 1) dónde golpeás en los saltos (la flecha es la dirección del salto), 2) temprano o tarde, 3) cómo tocás en los streams.
-  function aimRhythmHtml(A) {
+  // ---------- cartillas: secciones que se abren y se cierran ----------
+  // Cerradas ya dicen el resultado (sum y tag). Las que abrís o cerrás a mano quedan así la próxima vez.
+  const ICONS = {
+    wave: '<path d="M2 12c2-7 4-7 6.5 0s4.5 7 6.5 0 4-7 6.5 0"/>', hand: '<path d="M5 3l14 8-6 1.6L10 19z"/>', aim: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5"/>',
+    clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/>', chart: '<path d="M3 20h18M6 16v-5M12 16V5M18 16v-8"/>', slider: '<circle cx="6" cy="17" r="3"/><path d="M9 17h7a4 4 0 0 0 0-8H8"/><path d="M11 6L8 9l3 3"/>',
+    pause: '<path d="M9 6v12M15 6v12"/>', tired: '<rect x="3" y="8" width="15" height="8" rx="2"/><path d="M21 11v2M6.5 11v2"/>', usual: '<path d="M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.3L4 15M4 20v-5h5"/>',
+    flame: '<path d="M12 3c.5 4 5 6 5 11a5 5 0 0 1-10 0c0-2 1-3.5 2-4.5 0 2 .8 3 2 3 1-3-1-6 1-9.5z"/>', repeat: '<path d="M4 11V9a3 3 0 0 1 3-3h12M16 3l3 3-3 3M20 13v2a3 3 0 0 1-3 3H5M8 21l-3-3 3-3"/>',
+    music: '<circle cx="7" cy="18" r="2.5"/><circle cx="17" cy="16" r="2.5"/><path d="M9.5 18V6l10-2v12"/>', alert: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16v.3"/>',
+  };
+  const icon = (k) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k] ?? ICONS.alert}</svg>`;
+  const FOLD_KEY = 'osu-coach-folds';
+  let folds = {};
+  try { folds = JSON.parse(localStorage.getItem(FOLD_KEY) || '{}') || {}; } catch { folds = {}; }
+  // id: para recordarla (sin id no se recuerda). tag: [clase, texto] · bad, mid, ok o ''.
+  const foldBox = ({ id = '', ico, name, sum = '', tag = null, open = false, body, cls = '', attrs = '' }) => `<details class="fold ${cls}"${id ? ` data-fold="${id}"` : ''}${attrs}${(id && id in folds ? folds[id] : open) ? ' open' : ''}>
+      <summary>${icon(ico)}<span class="ft"><b>${name}</b>${sum ? `<small>${sum}</small>` : ''}</span>${tag ? `<span class="ftag ${tag[0]}">${tag[1]}</span>` : ''}<i class="chev" aria-hidden="true"></i></summary>
+      <div class="fin">${body}</div></details>`;
+  document.addEventListener('click', (e) => {
+    const d = e.target.closest('summary')?.parentElement;
+    if (!d?.dataset.fold) return;
+    folds[d.dataset.fold] = d.open ? 0 : 1; // el clic todavía no la abrió
+    try { localStorage.setItem(FOLD_KEY, JSON.stringify(folds)); } catch { /* sin lugar: no se recuerda */ }
+  });
+
+  // Un stream: cada punto es un golpe (arriba tarde, abajo temprano). La línea rosa es hacia dónde te corriste.
+  function streamSvg(A, s) {
+    const w = (A.timing.windows?.w300 ?? 40) / (A.map.rate || 1), M = Math.max(60, w * 1.6);
+    const X = (i) => 8 + (i / (s.n - 1)) * 184, Y = (v) => 40 + (Math.max(-M, Math.min(M, v)) / M) * -34, xs = s.errs.map((e, i) => [i, e]).filter(([, e]) => e != null);
+    const mid = avg(xs.map((x) => x[1])), mx = avg(xs.map((x) => x[0])), k = s.drift / (s.n - 1), L0 = (i) => Y(mid + k * (i - mx));
+    return `<svg viewBox="0 0 200 80" aria-hidden="true"><rect x="0" width="200" y="${Y(w).toFixed(1)}" height="${(Y(-w) - Y(w)).toFixed(1)}" rx="8" class="band"/><line x1="0" x2="200" y1="40" y2="40" class="zero"/>${xs.map(([i, e]) => `<circle cx="${X(i).toFixed(1)}" cy="${Y(e).toFixed(1)}" r="3"${Math.abs(e) > w ? ' class="bad"' : ''}/>`).join('')}${s.off ? `<line x1="8" x2="192" y1="${L0(0).toFixed(1)}" y2="${L0(s.n - 1).toFixed(1)}" class="trend"/>` : ''}</svg>`;
+  }
+  // La mano contra las notas: arriba las notas, abajo en qué momento pasó tu mano por cada una (a la izquierda es antes).
+  function handSvg(h) {
+    const sh = Math.max(-1.15, Math.min(1.15, h.lead / h.gap)) * 32, xs = [0, 1, 2, 3, 4].map((i) => 36 + i * 32);
+    return `<svg class="handsvg" viewBox="0 0 200 80" aria-hidden="true">${xs.map((x) => `<line x1="${x}" y1="24" x2="${(x + sh).toFixed(1)}" y2="58" class="trend"/>`).join('')}${xs.map((x) => `<circle cx="${x}" cy="24" r="9" class="note"/><circle cx="${(x + sh).toFixed(1)}" cy="58" r="4" class="bad"/>`).join('')}</svg>`;
+  }
+  const spotBtn = (at, off, svg, head, foot) => `<button type="button" class="srh${off ? ' off' : ''}" data-goto="${at}" title="${esc(t('Verlo en el replay'))}">${svg}<b>${mmss(at / 1000)}</b> <small>${head}</small><span>${foot}</span></button>`;
+  function streamRhythmHtml(A) {
+    const all = A.timing.streams ?? [];
+    if (!all.length) return '';
+    const top = [...all].sort((a, b) => b.off - a.off || Math.abs(b.drift) - Math.abs(a.drift)).slice(0, 8).sort((a, b) => a.t - b.t);
+    return `<p class="muted">${t('Arriba de la línea es tarde, abajo es temprano. Tocá uno para verlo en el replay.')}</p><div class="srhg">${top.map((s) => spotBtn(s.t, s.off, streamSvg(A, s), t('{n} notas · {b} BPM', { n: s.n, b: s.bpm }),
+      s.off ? t(s.drift < 0 ? 'Te adelantás {d} ms: tocás a {x} BPM' : 'Te atrasás {d} ms: tocás a {x} BPM', { d: Math.abs(s.drift), x: s.tap }) : t('Parejo'))).join('')}</div>`;
+  }
+  const handText = (h) => t(h.lead < 0 ? 'La mano va hasta {d} ms adelantada' : 'La mano va hasta {d} ms atrasada', { d: Math.abs(h.lead) });
+  const handHtml = (H) => `<p class="muted">${t('Acá tocaste a tiempo, pero el cursor no iba con la canción. Arriba, las notas; abajo, en qué momento pasó tu mano por cada una (a la izquierda es antes). Tocá para verlo en el replay.')}</p><div class="srhg">${H.slice(0, 8).map((h) => spotBtn(h.t, true, handSvg(h), t('misses: {n}', { n: h.miss }), handText(h))).join('')}</div>`;
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-goto]'), v = state.viewer;
+    if (!b || !v) return;
+    v.seek(Number(b.dataset.goto) - 1500); v.play();
+    $('#a-result .viewer canvas')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+  function detailHtml(A) {
     const lim = (v) => Math.max(-2.3, Math.min(2.3, v));
     const dotCol = (r) => (r === 300 ? 'var(--great)' : r === 100 ? 'var(--ok)' : r === 50 ? 'var(--meh)' : 'var(--miss)');
     const pts = A.aim?.points ?? [];
-    let aim;
+    const BAD = ['bad', t('Para trabajar')], MID = ['', t('Normal')], OK = ['ok', t('Bien')];
+    let aim, aimSum = '', aimTag = null;
     if (pts.length >= 8) {
       const R = 44, C = 115, mf = avg(pts.map((p) => p[0])), ms = avg(pts.map((p) => Math.abs(p[1])));
       const dots = pts.map(([f, s, r]) => `<circle cx="${(C + lim(f) * R).toFixed(1)}" cy="${(C + lim(s) * R).toFixed(1)}" r="3.2" fill="${dotCol(r)}" opacity=".75"/>`).join('');
@@ -933,15 +2100,17 @@
       const msg = pct < 10 ? t('Golpeás centrado en los saltos.')
         : mf > 0 ? t('Te pasás: en promedio golpeás {p}% de un radio más allá del centro.', { p: pct })
         : t('No llegás: en promedio golpeás {p}% de un radio antes del centro.', { p: pct });
-      aim = `<svg class="ar-aim" viewBox="0 0 230 230" role="img" aria-label="${esc(msg)}">
+      aim = `<div class="two"><svg class="ar-aim" viewBox="0 0 230 230" role="img" aria-label="${esc(msg)}">
           <circle cx="${C}" cy="${C}" r="${R * 2}" class="ring2"/><circle cx="${C}" cy="${C}" r="${R}" class="ring"/>
           <line x1="${C - R * 2.3}" y1="${C}" x2="${C + R * 2.3}" y2="${C}" class="axis"/><line x1="${C}" y1="${C - R * 2.3}" x2="${C}" y2="${C + R * 2.3}" class="axis"/>
           ${dots}
           <circle cx="${(C + lim(mf) * R).toFixed(1)}" cy="${C}" r="7" class="mean"/>
           <path d="M${C + R * 2.05} 14 h22 m-7 -6 l7 6 l-7 6" class="arrow"/><text x="${C + R * 2.05 - 4}" y="18" class="lbl" text-anchor="end">${t('dirección del salto')}</text>
         </svg>
-        <div class="legend"><span><i style="background:var(--great)"></i>300</span><span><i style="background:var(--ok)"></i>100</span><span><i style="background:var(--meh)"></i>50</span><span><i style="background:var(--miss)"></i>${t('miss')}</span><span><i style="background:none;border:2px solid var(--pink)"></i>${t('promedio')}</span></div>
-        <p>${msg} ${t('De costado: {s}%.', { s: Math.round(ms * 100) })}</p>`;
+        <div><div class="legend"><span><i style="background:var(--great)"></i>300</span><span><i style="background:var(--ok)"></i>100</span><span><i style="background:var(--meh)"></i>50</span><span><i style="background:var(--miss)"></i>${t('miss')}</span><span><i style="background:none;border:2px solid var(--pink)"></i>${t('promedio')}</span></div>
+        <p>${msg} ${t('De costado: {s}%.', { s: Math.round(ms * 100) })}</p></div></div>`;
+      aimSum = pct < 10 ? t('Golpeás centrado') : t(mf > 0 ? 'Te pasás un {p}%' : 'No llegás por un {p}%', { p: pct });
+      aimTag = pct < 10 ? OK : pct >= 25 ? BAD : MID;
     } else aim = `<p class="muted">${t('Este mapa casi no tiene saltos.')}</p>`;
 
     const errs = A.objects.map((o) => o.err).filter((e) => e != null);
@@ -957,12 +2126,12 @@
       const bars = bins.map((n, i) => `<rect x="${(10 + (i * 240) / B + 1).toFixed(1)}" y="${(90 - (n / mx) * 80).toFixed(1)}" width="${(240 / B - 2).toFixed(1)}" height="${((n / mx) * 80).toFixed(1)}" rx="2" class="bar"/>`).join('');
       const kinds = Object.entries(A.timing.byKind ?? {}).filter(([, g]) => g.n >= 15)
         .map(([k, g]) => [t(k), g]).map(([k, g]) => `<span class="chip ${Math.abs(g.mean) < 3 ? '' : g.mean < 0 ? 'early' : 'late'}">${esc(k.charAt(0).toUpperCase() + k.slice(1))}: ${Math.abs(g.mean) < 3 ? t('a tiempo') : t(g.mean < 0 ? '{ms} ms temprano' : '{ms} ms tarde', { ms: Math.abs(g.mean).toFixed(0) })}</span>`).join('');
-      rhythm = `<svg class="ar-hist" viewBox="0 0 260 112" role="img" aria-label="${esc(t('Tus golpes: temprano a la izquierda, tarde a la derecha'))}">
+      rhythm = `<div class="two"><svg class="ar-hist" viewBox="0 0 260 112" role="img" aria-label="${esc(t('Tus golpes: temprano a la izquierda, tarde a la derecha'))}">
           ${band}${bars}<line x1="${X(0)}" y1="4" x2="${X(0)}" y2="92" class="zero"/><line x1="${X(Math.max(-W, Math.min(W, me)))}" y1="4" x2="${X(Math.max(-W, Math.min(W, me)))}" y2="92" class="meanl"/>
           <text x="10" y="108" class="lbl">${t('temprano')}</text><text x="250" y="108" class="lbl" text-anchor="end">${t('tarde')}</text>
         </svg>
-        <p>${Math.abs(me) < 2 ? t('En promedio tocás a tiempo.') : t(me < 0 ? 'En promedio tocás {ms} ms temprano.' : 'En promedio tocás {ms} ms tarde.', { ms: Math.abs(me).toFixed(1) })} UR ${f1(A.timing.unstableRate)}.</p>
-        ${kinds ? `<div class="ar-chips">${kinds}</div>` : ''}`;
+        <div><p>${Math.abs(me) < 2 ? t('En promedio tocás a tiempo.') : t(me < 0 ? 'En promedio tocás {ms} ms temprano.' : 'En promedio tocás {ms} ms tarde.', { ms: Math.abs(me).toFixed(1) })} UR ${f1(A.timing.unstableRate)}.</p>
+        ${kinds ? `<div class="ar-chips">${kinds}</div>` : ''}</div></div>`;
     } else rhythm = `<p class="muted">${t('Pocos golpes para medir el ritmo.')}</p>`;
 
     const tp = A.tapping ?? {}, sh = A.timing.streamHalves ?? [];
@@ -975,20 +2144,39 @@
         : [t('Parejo'), t('mantenés la velocidad de principio a fin')];
       const ex = Math.round((tp.extra ?? 0) * 100);
       streams = `<div class="tiles ar-tiles">
-          <div class="tile${d != null && Math.abs(d) >= 5 ? ' warn' : ''}"><div class="k">${t('Velocidad')}</div><div class="v">${speed[0]}</div><div class="s">${speed[1]}</div></div>
+          ${A.timing.streams?.length ? '' : `<div class="tile${d != null && Math.abs(d) >= 5 ? ' warn' : ''}"><div class="k">${t('Velocidad')}</div><div class="v">${speed[0]}</div><div class="s">${speed[1]}</div></div>`}
           <div class="tile${ex >= 10 ? ' warn' : ''}"><div class="k">${t('Golpes de más')}</div><div class="v">${tp.extraPresses ?? 0}</div><div class="s">${t('{p}% de las notas de stream (overtap)', { p: ex })}</div></div>
           <div class="tile${(tp.noTap ?? 0) >= 3 ? ' warn' : ''}"><div class="k">${t('Notas sin tocar')}</div><div class="v">${tp.noTap ?? 0}</div><div class="s">${t('en los streams (undertap)')}</div></div>
         </div>`;
     } else streams = `<p class="muted">${t('Este mapa casi no tiene streams.')}</p>`;
 
-    return `<section>
-      <h2>${t('Aim y ritmo')} <small>${t('cómo apuntás y cómo tocás, aunque no llegue a ser un problema')}</small></h2>
-      <div class="ar-grid">
-        <div class="panel"><h3>${t('Dónde golpeás en los saltos')}</h3>${aim}</div>
-        <div class="panel"><h3>${t('Temprano o tarde')}</h3>${rhythm}</div>
-        <div class="panel"><h3>${t('En los streams')}</h3>${streams}</div>
-      </div>
-    </section>`;
+    const ST = A.timing.streams ?? [], off = ST.filter((x) => x.off).length, H = A.timing.hand ?? [], me = A.timing.meanError;
+    const bad = Object.entries(A.byKind).filter(([, g]) => g.n >= 20 && g.badRate > 0).sort((a, b) => b[1].badRate - a[1].badRate)[0];
+    const list = [
+      (ST.length || (tp.streamNotes ?? 0) >= 30) && { id: 'streams', ico: 'wave', name: t('Ritmo en los streams'), sum: off ? t('Te corrés del ritmo en {a} de {b}.', { a: off, b: ST.length }) : ST.length ? t('No te corrés del ritmo en ninguno.') : t('streams muy cortos para medirlo'),
+        tag: off >= 2 && off >= ST.length * 0.2 ? BAD : off ? MID : ST.length ? OK : null, body: streamRhythmHtml(A) + ((tp.streamNotes ?? 0) >= 30 ? streams : '') },
+      H.length && { id: 'hand', ico: 'hand', name: t('Tu mano contra la canción'), sum: handText(H.reduce((a, b) => (Math.abs(b.lead) > Math.abs(a.lead) ? b : a))), tag: BAD, body: handHtml(H) },
+      pts.length >= 8 && { id: 'aim', ico: 'aim', name: t('Puntería en los saltos'), sum: aimSum, tag: aimTag, body: aim },
+      errs.length >= 20 && { id: 'timing', ico: 'clock', name: t('Temprano o tarde'), sum: `${Math.abs(me) < 2 ? t('a tiempo') : t(me < 0 ? '{ms} ms temprano' : '{ms} ms tarde', { ms: Math.abs(me).toFixed(1) })} · UR ${f1(A.timing.unstableRate)}`,
+        tag: A.findings.some((f) => f.id === 'offset') ? BAD : Math.abs(me) < 5 ? OK : MID, body: rhythm },
+      { id: 'map', ico: 'chart', name: t('Errores a lo largo del mapa'), sum: bad ? t('Lo que más te falla: {k} ({p}%)', { k: esc(t(bad[0])), p: bad[1].badRate }) : '', tag: ['', t('misses: {n}', { n: A.simulated.misses })], body: `
+        <div id="timeline" class="timeline"></div>
+        <div class="legend">
+          <span><i style="background:var(--ok)"></i>100</span><span><i style="background:var(--meh)"></i>50</span>
+          <span><i style="background:var(--miss)"></i>${t('miss')}</span><span><i style="background:var(--break)"></i>${t('slider roto')}</span>
+          <span><i style="background:#ffffff22"></i>${t('streams')}</span>
+        </div>
+        <div class="two even"><div><h4>${t('Por tipo de patrón')} <small>${t('% de notas con error')}</small></h4>${kindBars(A.byKind)}
+          ${A.streamHalf.final.n >= 10 ? `<p class="muted">${t('En la segunda mitad de los streams largos: <b style="color:var(--miss)">{a}%</b> de errores, contra <b style="color:var(--great)">{b}%</b> en la primera.', { a: A.streamHalf.final.badRate, b: A.streamHalf.inicio.badRate })}</p>` : ''}</div>
+        <div class="tiles">
+          <div class="tile"><div class="k">${t('Unstable rate')}</div><div class="v">${f1(A.timing.unstableRate)}</div><div class="s">${t('qué tan parejo tocás')}</div></div>
+          <div class="tile"><div class="k">${t('Error medio')}</div><div class="v">${me > 0 ? '+' : ''}${f1(me)} ms</div><div class="s">${me < 0 ? t('tocás temprano') : t('tocás tarde')}</div></div>
+          <div class="tile"><div class="k">${t('Misses de aim')}</div><div class="v">${A.missKinds.aim ?? 0}/${A.simulated.misses}</div><div class="s">${t('cursor fuera del círculo')}</div></div>
+          <div class="tile"><div class="k">${t('Sliders rotos')}</div><div class="v">${A.simulated.sliderBreaks}</div><div class="s">${t('tecla o cursor')}</div></div>
+        </div></div>` },
+    ].filter(Boolean);
+    const first = list.find((x) => x.tag === BAD); // se abre sola una: la primera con un problema
+    return `<section><h2>${t('Para mirar en detalle')}</h2><div class="folds">${list.map((x) => foldBox({ ...x, open: x === first })).join('')}</div></section>`;
   }
 
   // "Qué te falló", comparado con vos: lo que te marca en casi todos tus replays ("lo de siempre") va aparte y cerrado,
@@ -1000,13 +2188,37 @@
     const freq = (id) => mine.filter((e) => (e.fw ?? e.w ?? []).includes(id)).length;
     const usual = mine.length >= USUAL_MIN ? A.findings.filter((f) => freq(f.id) / mine.length >= USUAL_FREQ) : [];
     const fresh = A.findings.filter((f) => !usual.includes(f));
-    const head = `<h2>${t('Qué te falló')} <small>${!A.findings.length ? t('nada fuera de lo normal')
-      : usual.length ? t('{n} cosas de esta partida · {m} de siempre', { n: fresh.length, m: usual.length }) : t('{n} cosas para trabajar', { n: A.findings.length })}</small></h2>`;
-    if (!A.findings.length) return head + `<div class="empty">${t('¡Nada fuera de lo normal en este replay! 🎉')}</div>`;
-    return head + (fresh.length ? `<div class="findings">${fresh.map(findingCard).join('')}</div>`
-      : `<div class="empty">${t('Nada distinto de lo de siempre en esta partida.')}</div>`)
-      + (usual.length ? `<details class="usual"><summary>${t('Lo de siempre ({n})', { n: usual.length })} <small>${t('te pasa en casi todos tus últimos {m} replays: es lo que más conviene practicar, no algo de esta partida', { m: mine.length })}</small></summary>
-        <div class="findings">${usual.map((f) => findingCard(f).replace('<div class="sev">', `<div class="sev">${t('{a} de {b} replays', { a: freq(f.id), b: mine.length })} · `)).join('')}</div></details>` : '');
+    const real = (l) => { const x = l.find((f) => f.severity !== 'info'); return l.find((f) => f.id === 'hand-timing' && f.severity === x?.severity) ?? x; }; // la mano dice el momento y la causa: si empata, va primero
+    const main = real(fresh) ?? real(usual) ?? A.findings[0]; // lo primero, lo propio de esta partida; si no hay, lo de siempre
+    const rest = fresh.filter((f) => f !== main), old = usual.filter((f) => f !== main);
+    const sev = { alta: ['bad', t('prioridad alta')], media: ['mid', t('prioridad media')], baja: ['', t('detalle')], info: ['', t('dato')] };
+    const txt = (f, k) => esc(tr(f.tr?.[k] ?? f[k]));
+    const go = (f, cls = '') => { const at = spotOf(f, A); return at == null ? '' : `<button type="button" class="btn ${cls}" data-goto="${at}">▶ ${t('Ver en {t}', { t: mmss(at / 1000) })}</button>`; };
+    if (!main) return { top: `<div class="mainf good">${icon('aim')}<div class="mt"><h2>${t('¡Nada fuera de lo normal en este replay! 🎉')}</h2></div></div>`, more: '' };
+    const top = `<div class="mainf">${mainArt(main, A)}<div class="mt"><span class="ftag pink">${t('Lo más importante')}</span>${usual.includes(main) ? ` <span class="ftag">${t('{a} de {b} replays', { a: freq(main.id), b: mine.length })}</span>` : ''}
+      <h2>${txt(main, 'title')}</h2><p class="muted">${txt(main, 'detail')}</p>${main.tip ? `<p class="do">${txt(main, 'tip')}</p>` : ''}</div>${go(main, 'pri')}</div>`;
+    const cards = rest.map((f) => foldBox({ ico: findIcon(f.id), name: txt(f, 'title'), sum: txt(f, 'detail'), tag: sev[f.severity], cls: 'ff', body: `<p>${txt(f, 'detail')}</p>${f.tip ? `<p class="do">${txt(f, 'tip')}</p>` : ''}${go(f)}` }));
+    if (old.length) cards.push(foldBox({ id: 'usual', ico: 'usual', name: t('Lo de siempre ({n})', { n: old.length }), sum: t('te pasa en casi todos tus últimos {m} replays: es lo que más conviene practicar, no algo de esta partida', { m: mine.length }),
+      body: `<ul class="oldf">${old.map((f) => `<li><b>${txt(f, 'title')}</b> <span class="ftag">${t('{a} de {b} replays', { a: freq(f.id), b: mine.length })}</span><p>${txt(f, 'detail')}</p>${f.tip ? `<p class="do">${txt(f, 'tip')}</p>` : ''}</li>`).join('')}</ul>` }));
+    return { top, more: cards.length ? `<section><h2>${t('Qué más te falló')} <small>${t('tocá una para ver qué hacer')}</small></h2><div class="folds">${cards.join('')}</div></section>` : '' };
+  }
+  const FIND_ICONS = { wave: ['streams', 'stream-speed', 'bursts', 'alt', 'finger-control'], tired: ['stamina', 'endurance'], hand: ['hand-timing'], pause: ['after-break'], slider: ['sliders'], clock: ['timing-100', 'offset', 'consistency', 'rhythm-misses'],
+    aim: ['jumps', 'big-jumps', 'sharp-angles', 'wide-angles', 'mid-angles', 'overaim', 'underaim', 'aim-control', 'aim-misses', 'precision'] };
+  const findIcon = (id) => Object.keys(FIND_ICONS).find((k) => FIND_ICONS[k].includes(id)) ?? 'alert';
+  const biggest = (l, k) => l.reduce((a, b) => (Math.abs(b[k]) > Math.abs(a[k]) ? b : a));
+  const isDrift = (f, A) => f.id === 'streams' && f.tr?.detail?.[1]?.x != null && A.timing.streams?.some((s) => s.off); // "te corrés del ritmo", no "problemas en streams"
+  const mainArt = (f, A) => (f.id === 'hand-timing' && A.timing.hand?.length ? `<div class="art srh">${handSvg(biggest(A.timing.hand, 'lead'))}</div>`
+    : isDrift(f, A) ? `<div class="art srh">${streamSvg(A, biggest(A.timing.streams.filter((s) => s.off), 'drift'))}</div>` : icon(findIcon(f.id)));
+  // En qué momento del replay se ve mejor (ms): donde más se repite en 5 segundos. null si no es de un momento.
+  const SPOT_KIND = { streams: 'stream largo', stamina: 'stream largo', 'stream-speed': 'stream largo', bursts: 'burst', jumps: 'salto', 'big-jumps': 'salto grande' };
+  function spotOf(f, A) {
+    if (f.id === 'hand-timing') return biggest(A.timing.hand, 'lead').t;
+    if (isDrift(f, A)) return biggest(A.timing.streams.filter((s) => s.off), 'drift').t;
+    const kind = SPOT_KIND[f.id];
+    const ts = A.objects.filter((o) => (f.id === 'sliders' ? o.sliderBreak : f.id === 'aim-misses' ? o.missKind === 'aim' : kind && o.kind === kind && o.result !== 300)).map((o) => o.t);
+    let best = null, n = 0;
+    ts.forEach((x, i) => { let j = i; while (ts[j + 1] <= x + 5000) j++; if (j - i + 1 > n) { n = j - i + 1; best = x; } });
+    return best;
   }
 
   function renderAnalysis(D) {
@@ -1014,10 +2226,10 @@
     const [artist, ...rest] = A.map.title.split(' - ');
     const restS = rest.join(' - ');
     const title = restS.replace(/ \[[^\]]*\]$/, ''), version = restS.match(/\[([^\]]*)\]$/)?.[1];
-    const setId = A.map.setId;
+    const setId = A.map.setId, fnd = findingsHtml(A, D.rep);
     $('#a-result').innerHTML = `
     <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:18px"><button class="btn" id="aCmp">${t('⚖ Comparar con otro replay')}</button><button class="btn" id="aNew">${t('← Analizar otro replay')}</button></div>
-    <div class="hero" style="margin-top:10px">
+    <div class="hero ahero" style="margin-top:10px">
       <div class="bg" style="background-image:url('${cover(setId)}')"></div>
       <div class="in">
         <div class="thumb" style="background-image:url('${cover(setId, 'list@2x')}')"></div>
@@ -1036,6 +2248,7 @@
             <span class="tag client">${esc(A.client.toUpperCase())}</span>
           </div>
           ${A.map.beatmapId ? `<button class="btn simbtn" data-similar-id="${A.map.beatmapId}" data-similar-mods="${normMods(A.map.rate > 1 ? 'DT' + (A.map.mods ?? '') : A.map.mods)}">${t('🔍 Mapas parecidos')}</button>` : ''}
+          ${A.md5 ? `<button class="btn simbtn" data-snipe="${A.md5}" title="${t('Snipear: marcarlo hasta cumplir tu objetivo')}">🎯 snipe</button>${favBtn(A.md5, 'inhero')}` : ''}
         </div>
         <div class="result">
           <div class="grade">${grade(sc.accuracy, sc.misses)}</div>
@@ -1051,6 +2264,7 @@
     </div>
     ${vsHtml(D.vs)}
     <div id="cmpBox"></div>
+    ${fnd.top}
 
     <section>
       <h2>${t('Tu replay')} <small>${t('mirá cada error en cámara lenta')}</small></h2>
@@ -1097,34 +2311,8 @@
       </div>
     </section>
 
-    <section class="grid2">
-      <div class="panel">
-        <h2>${t('Tus errores a lo largo del mapa')} <small>${t('clic para verlo en el visor')}</small></h2>
-        <div id="timeline" class="timeline"></div>
-        <div class="legend">
-          <span><i style="background:var(--ok)"></i>100</span><span><i style="background:var(--meh)"></i>50</span>
-          <span><i style="background:var(--miss)"></i>${t('miss')}</span><span><i style="background:var(--break)"></i>${t('slider roto')}</span>
-          <span><i style="background:#ffffff22"></i>${t('streams')}</span>
-        </div>
-        <div class="tiles">
-          <div class="tile"><div class="k">${t('Unstable rate')}</div><div class="v">${f1(A.timing.unstableRate)}</div><div class="s">${t('qué tan parejo tocás')}</div></div>
-          <div class="tile"><div class="k">${t('Error medio')}</div><div class="v">${A.timing.meanError > 0 ? '+' : ''}${f1(A.timing.meanError)} ms</div><div class="s">${A.timing.meanError < 0 ? t('tocás temprano') : t('tocás tarde')}</div></div>
-          <div class="tile"><div class="k">${t('Misses de aim')}</div><div class="v">${A.missKinds.aim ?? 0}/${A.simulated.misses}</div><div class="s">${t('cursor fuera del círculo')}</div></div>
-          <div class="tile"><div class="k">${t('Sliders rotos')}</div><div class="v">${A.simulated.sliderBreaks}</div><div class="s">${t('tecla o cursor')}</div></div>
-        </div>
-      </div>
-      <div class="panel">
-        <h2>${t('Por tipo de patrón')} <small>${t('% de notas con error')}</small></h2>
-        ${kindBars(A.byKind)}
-        ${A.streamHalf.final.n >= 10 ? `<p class="muted" style="font-size:13px;margin-top:16px">${t('En la segunda mitad de los streams largos: <b style="color:var(--miss)">{a}%</b> de errores, contra <b style="color:var(--great)">{b}%</b> en la primera.', { a: A.streamHalf.final.badRate, b: A.streamHalf.inicio.badRate })}</p>` : ''}
-      </div>
-    </section>
-
-    ${aimRhythmHtml(A)}
-
-    <section>
-      ${findingsHtml(A, D.rep)}
-    </section>
+    ${fnd.more}
+    ${detailHtml(A)}
 
     ${recSections(D.sections, t('Mapas para practicar'), t('elegidos según lo que te falló, un poco más fáciles que este'))}`;
 
@@ -1527,11 +2715,11 @@
     const pool = poolFor(db, mk);
     const opts = { perFocus: 4, exclude: ex, owned: db.owned, pct: pool.pct, filter, tagNames: db.tagNames };
     let sections;
-    if (personal || level.fingerBpm) {
+    if (personal || level.fingerBpm || level.sp) {
       const sets = new Set();
       sections = (personal ? weak : weak.slice(0, 4)).flatMap((w) => { // 4: lo mismo que muestra L.recommend de una
         const off = personal ? skillOffset(w.id, level.stars) : starNudge();
-        const [s] = L.recommend(pool.recDb, [w], { ...level, stars: level.stars + off, bpm: bpmFor(w.id, level) }, { ...opts, maxFocus: 1, excludeSets: sets });
+        const [s] = L.recommend(pool.recDb, [w], { ...level, stars: level.stars + off, bpm: bpmFor(w.id, level, mk) }, { ...opts, maxFocus: 1, excludeSets: sets });
         if (!s) return [];
         for (const x of s.maps) sets.add(x.map.setId ?? x.map.md5);
         s.nudge = off;
@@ -1547,7 +2735,14 @@
   }
   // Lo que depende de la velocidad de los dedos: poner DT no te hace tocar más rápido.
   const FINGER = new Set(['streams', 'stamina', 'stream-speed', 'bursts', 'finger-control', 'alt']);
-  const bpmFor = (id, level) => (level.fingerBpm && FINGER.has(id) ? level.fingerBpm : level.bpm);
+  const AIM = new Set(['jumps', 'big-jumps', 'sharp-angles', 'wide-angles', 'mid-angles', 'overaim', 'underaim', 'aim-control', 'aim-misses']);
+  // level.sp: el BPM de cada estilo (spUse). Los dedos no cambian con DT; los saltos sí, si en tu top hay de los dos.
+  function bpmFor(id, level, mods = '') {
+    const sp = level.sp;
+    if (sp && FINGER.has(id)) return sp.tap;
+    if (sp && AIM.has(id)) return ((hasDT(mods) ? sp.dt : sp.nm) ?? level.bpm) * sp.k;
+    return level.fingerBpm && FINGER.has(id) ? level.fingerBpm : level.bpm;
+  }
   // La misma lista con otros mods, a tu misma dificultad: las estrellas que jugás no cambian. El BPM sí: a iguales
   // estrellas, los mapas con DT son más rápidos. Al sacar DT se baja al BPM típico de esas estrellas; al ponerlo se sube
   // solo a mitad de camino (de 200 a ~230, no a 270), y en streams y bursts no se sube nada.
@@ -1573,19 +2768,19 @@
   const targetText = (s) => t('apuntá a ★{s} · ~{b} BPM', { s: f1(s.target.stars), b: Math.round(s.target.bpm) }) + (hasDT(s.block?.mods) ? t(' (mapa de ~{b})', { b: Math.round(s.target.bpm / 1.5) }) : '') + (s.block?.mods ? t(' · con {m}', { m: s.block.mods }) : '') + (s.weakness.count > 1 ? t(' · te pasó en {n} replays', { n: s.weakness.count }) : '');
   const recCard = (x, mods) => mapCard({ ...withHD(x.map, mods), owned: x.owned }, { score: x.fit * 100, fb: true, ppKey: ppKeyOf(x.map), voted: x.voted });
 
-  function recSections(sections, title, sub, emptyMsg = t('Todavía no hay mapas que encajen (la base sigue descargándose).')) {
+  // opened: cuáles van abiertas (al cambiar de mods quedan como estaban).
+  function recSections(sections, title, sub, emptyMsg = t('Todavía no hay mapas que encajen (la base sigue descargándose).'), opened = [0]) {
     if (!sections.length) return '';
     const block = sections[0].block, bi = recBlocks.push(block) - 1;
     Object.assign(block, { title, sub, emptyMsg }); // para volver a armarla con otros mods
     const h2 = `<h2>${title} <small>${sub}</small></h2>`;
-    return `<section>${block.personal ? h2 : `<div class="farmh">${h2}${modBtns('data-recmod', block.mods)}</div>`}
-      ${sections.map((s, si) => `
-        <div class="focus" data-rec="${bi}:${si}">
-          <div class="focus-h"><h3>${esc(t(s.label))}</h3><span class="target">${targetText(s)}</span>
-            ${s.maps.length ? `<button class="btn" style="margin-left:auto;padding:5px 10px;font-size:13px" data-packall>${t('+ agregar todos al pack')}</button>` : ''}</div>
-          ${s.maps.length ? `<div class="maps">${s.maps.map((x) => recCard(x, s.block?.mods)).join('')}</div>
-            <div class="more"><button class="btn" data-more>${t('Mostrar más')}</button></div>` : `<div class="empty">${block.orig ? t('No encontré mapas de tu nivel para esto con esos mods. Probá con otros.') : emptyMsg}</div>`}
-        </div>`).join('')}
+    return `<section>${block.personal ? h2 : `<div class="farmh">${h2}${modBtns('data-recmod', block.mods)}</div>`}${block.level.own ? spBox() : ''}
+      <div class="folds">${sections.map((s, si) => `
+        <details class="focus fold" data-rec="${bi}:${si}"${opened.includes(si) ? ' open' : ''}>
+          <summary>${icon({ streams: 'wave', sliders: 'slider' }[s.id ?? s.weakness?.id] ?? findIcon(s.weakness?.id))}<span class="ft"><b>${esc(t(s.label))}</b><small class="target">${targetText(s)}</small></span>${s.maps.length ? '' : `<span class="ftag">${t('sin mapas')}</span>`}<i class="chev" aria-hidden="true"></i></summary>
+          <div class="fin">${s.maps.length ? `<div class="maps">${s.maps.map((x) => recCard(x, s.block?.mods)).join('')}</div>
+            <div class="more"><button class="btn" data-more>${t('Mostrar más')}</button></div><div class="packall"><button class="linkb" data-packall>${t('+ agregar todos al pack')}</button></div>` : `<div class="empty">${block.orig ? t('No encontré mapas de tu nivel para esto con esos mods. Probá con otros.') : emptyMsg}</div>`}</div>
+        </details>`).join('')}</div>
     </section>`;
   }
   // Busca n mapas más para una sección, sin repetir los que ya están en pantalla en esa lista.
@@ -1594,7 +2789,7 @@
     const block = recBlocks[bi], s = block.sections[si];
     const shown = $$('.focus', focusEl.closest('section')).flatMap((f) => $$('.map[data-md5]', f).map((c) => cardMaps.get(c.dataset.md5)).filter(Boolean));
     const ex = new Set([...block.exclude, ...Object.keys(feedback), ...shown.map((m) => m.md5)]);
-    const level = { ...block.level, stars: block.level.stars + nudgeFor(s), bpm: bpmFor(s.weakness.id, block.level) };
+    const level = { ...block.level, stars: block.level.stars + nudgeFor(s), bpm: bpmFor(s.weakness.id, block.level, block.mods) };
     const pool = poolFor(block.db, block.mods);
     const [r] = L.recommend(pool.recDb, [s.weakness], level, { perFocus: n, maxFocus: 1, exclude: ex, excludeSets: new Set(shown.map((m) => m.setId ?? m.md5)), owned: block.db.owned, pct: pool.pct, filter: block.filter, tagNames: block.db.tagNames });
     const box = $('.maps', focusEl);
@@ -1649,7 +2844,7 @@
     if (!e.target.closest('#mpop')) closeMapPop();
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMapPop(); });
-  window.addEventListener('scroll', closeMapPop, { passive: true });
+  window.addEventListener('scroll', () => { if (!$('#mpop input:focus')) closeMapPop(); }, { passive: true }); // en el celular, abrir el teclado mueve la página
   window.addEventListener('hashchange', closeMapPop);
 
   document.addEventListener('click', (e) => {
@@ -1660,7 +2855,8 @@
       const sec = rm.closest('section'), block = recBlocks[Number($('.focus', sec).dataset.rec.split(':')[0])];
       const mk = toggleMod(block.mods, rm.dataset.recmod);
       if (block.onMods) { block.onMods(mk); return; } // Perfil: la elección vale para todas sus listas
-      sec.outerHTML = recSections(recsWith(block, mk), block.title, block.sub, block.emptyMsg);
+      const was = $$('.focus', sec).flatMap((f, i) => (f.open ? [i] : []));
+      sec.outerHTML = recSections(recsWith(block, mk), block.title, block.sub, block.emptyMsg, was);
       return;
     }
     const b = e.target.closest('[data-fb]');
@@ -1824,7 +3020,7 @@
     };
     function goTo(t) {
       viewer.seek(t - 1200);
-      $('.viewer').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      $('.viewer canvas').scrollIntoView({ behavior: 'smooth', block: 'center' });
       viewer.play();
     }
     const jump = (dir) => {
@@ -1993,7 +3189,7 @@
     const levels = (useDt ? dtA : A.filter((a) => a.map.rate <= 1)).map(L.playerLevel);
     const level = { stars: median(levels.map((l) => l.stars)), bpm: median(levels.map((l) => l.bpm)) };
     const db = await loadDb(level.stars < LOW_NEED || autoLow());
-    const sections = recs(db, weak, level, A.map((a) => a.md5), true, null, useDt);
+    const sections = recs(db, weak, { ...level, sp: isMe(player) ? mySp() : null, own: isMe(player) }, A.map((a) => a.md5), true, null, useDt);
     // patrones sumados
     const kinds = {};
     for (const a of A) for (const [k, g] of Object.entries(a.byKind)) {
@@ -2162,14 +3358,15 @@
   function setSkillMods(mk) { skillMods = normMods(mk); showMods($('#kMods'), 'data-mod', skillMods); }
   $('#kMods').onclick = (e) => {
     const b = e.target.closest('[data-mod]'); if (!b) return;
-    setSkillMods(toggleMod(skillMods, b.dataset.mod));
+    setSkillMods(toggleMod(skillMods, b.dataset.mod)); fillBpm();
     $('#kHint').textContent = modHint(skillMods);
     skillRerun();
   };
+  const fillBpm = (lv = baseLevel()) => { if (lv?.bpm && !skillTyped) $('#kBpm').value = Math.round(bpmFor($('#kFocus').value, { bpm: lv.bpm, sp: mySp() }, skillMods)); };
   function fillLevel() {
     if (skillTyped) return;
     const lv = baseLevel();
-    if (lv?.stars) { $('#kStars').value = f1(lv.stars); $('#kBpm').value = Math.round(lv.bpm); setSkillMods(lvMods(lv)); }
+    if (lv?.stars) { $('#kStars').value = f1(lv.stars); setSkillMods(lvMods(lv)); fillBpm(lv); }
     $('#kHint').textContent = levelFromText(lv) + (lv ? ' ' + t('Cada habilidad se corre desde ahí (mirá "Tu nivel" arriba).') : '');
   }
   // Filtros opcionales de "Por habilidad": AR, OD, CS, duración y año (ej. AR bajo + 2008-2014 = mapas viejos) (los mismos botones que en Parecidos).
@@ -2208,7 +3405,7 @@
     }).join('');
     chips.onclick = (e) => {
       const b = e.target.closest('[data-skill]'); if (!b) return;
-      sel.value = b.dataset.skill;
+      sel.value = b.dataset.skill; fillBpm();
       $$('[data-skill]', chips).forEach((x) => x.classList.toggle('on', x === b));
       showPick(); openCard(false);
       $('#kForm').requestSubmit();
@@ -2318,7 +3515,7 @@
     if (m.md5) cardMaps.set(m.md5, m);
     const set = m.setId, id = m.beatmapId;
     return `<div class="nw">
-      <div class="cv" style="background-image:url('${cover(set, 'list@2x')}')">${set ? `<div class="play" data-set="${set}" title="${t('Escuchar')}">▶</div>` : ''}</div>
+      <div class="cv" style="background-image:url('${cover(set, 'list@2x')}')">${set ? `<div class="play" data-set="${set}" title="${t('Escuchar')}">▶</div>` : ''}${m.md5 ? favBtn(m.md5) : ''}</div>
       <div class="nwi">
         <a class="t" ${id ? `href="https://osu.ppy.sh/b/${id}" target="_blank" rel="noopener"` : ''} title="${esc(m.artist)} - ${esc(m.title)} [${esc(m.version)}]">${esc(m.title)}</a>
         <div class="v">[${esc(m.version)}]</div>
@@ -2361,7 +3558,7 @@
     const pick = (id, deltas, n) => {
       const off = skillOffset(id, level.stars);
       for (const dStars of deltas) {
-        const [r] = L.recommend(pool.recDb, [{ id, weight: 1, count: 1, findings: [] }], { stars: level.stars + modStars(mk) + off + dStars, bpm: level.bpm },
+        const [r] = L.recommend(pool.recDb, [{ id, weight: 1, count: 1, findings: [] }], { stars: level.stars + modStars(mk) + off + dStars, bpm: bpmFor(id, level, mk) },
           { perFocus: n, maxFocus: 1, exclude: ex, excludeSets: sets, owned: db.owned, pct: pool.pct, tagNames: db.tagNames });
         if (!r.maps.length) continue;
         for (const x of r.maps) sets.add(x.map.setId ?? x.map.md5);
@@ -2598,6 +3795,7 @@
       return `<div class="focus planday" data-day="${i}" data-pfocus="${esc(d.focus)}">
         <div class="focus-h"><h3>${t('Sesión {n}', { n: i + 1 })} · ${esc(focusName(d.focus))}</h3><span class="target" data-daycount>${dn === maps.length && maps.length ? '✓ ' : ''}${dn}/${maps.length}</span>
           ${maps.length ? `<button class="btn" style="margin-left:auto;padding:5px 10px;font-size:13px" data-packall>${t('+ agregar la sesión al pack')}</button>` : ''}</div>
+        ${maps.length ? warmRow() : ''}
         ${maps.length ? `<div class="maps">${maps.map((x) => `<div class="planitem${p.done[x.md5] ? ' done' : ''}">
           <label class="check plancheck"><input type="checkbox" data-plandone="${esc(x.md5)}"${p.done[x.md5] ? ' checked' : ''}> <span class="role role-${x.r}">${t(PLAN_ROLES[x.r])}</span> <span>${t('jugado')}</span></label>
           ${mapCard({ ...x.m, owned: db.owned.has(x.md5) }, { ppKey: ppKeyOf(x.m) })}
@@ -2605,6 +3803,7 @@
           : `<div class="empty">${t('No encontré mapas para esta sesión a tu nivel. Probá armar otro plan con otro nivel.')}</div>`}
       </div>`;
     }).join('')}`;
+    warmPlace();
     $('#planNew').onclick = () => { planSetup = {}; renderPlan(); };
   }
   // Tildar un mapa: se guarda y se actualizan los números sin volver a dibujar todo.
@@ -2618,6 +3817,7 @@
     const day = cb.closest('.planday'), boxes = $$('[data-plandone]', day), dn = boxes.filter((b) => b.checked).length;
     $('[data-daycount]', day).textContent = `${dn === boxes.length ? '✓ ' : ''}${dn}/${boxes.length}`;
     const all = $$('#plan-box [data-plandone]'), done = all.filter((b) => b.checked).length;
+    warmPlace();
     $('#planBarFill').style.width = `${(100 * done) / all.length}%`;
     $('#planCount').textContent = t('{d} de {n} mapas jugados', { d: done, n: all.length });
     if (done === all.length) renderPlan(); // aparece el "terminaste"
@@ -2685,7 +3885,7 @@
       const go = $('#planGo');
       go.disabled = true; go.textContent = t('Cargando la base de mapas…');
       const db = await loadDb(S.stars < LOW_NEED || autoLow());
-      plan = buildPlan(db, S.picked.slice(0, PLAN_MAX), Object.fromEntries(S.picked.filter((id) => S.why[id]).map((id) => [id, S.why[id]])), { stars: S.stars, bpm: S.bpm, mods: S.mods }, S.size);
+      plan = buildPlan(db, S.picked.slice(0, PLAN_MAX), Object.fromEntries(S.picked.filter((id) => S.why[id]).map((id) => [id, S.why[id]])), { stars: S.stars, bpm: S.bpm, mods: S.mods, sp: Math.round(S.bpm) === Math.round(S.lv.bpm) ? mySp() : null }, S.size); // si escribiste otro BPM, vale el tuyo
       savePlan();
       planSetup = null;
       renderPlan();
@@ -2834,9 +4034,9 @@
   }
 
   // Ventanita de cada filtro: histograma + dos deslizadores + números
-  function openPop(box, f, store = similarState.filters, onChange = renderSimilar) {
+  function openPop(box, f, store = similarState.filters, onChange = renderSimilar, pool = similarState.pool) {
     $$('.pop').forEach((p) => p.remove());
-    const vals = similarState.pool.map((m) => fget(f, m)).filter((v) => v != null);
+    const vals = pool.map((m) => fget(f, m)).filter((v) => v != null);
     const lo = f.min, hi = f.max, bins = 24, hist = new Array(bins).fill(0);
     for (const v of vals) hist[Math.max(0, Math.min(bins - 1, Math.floor(((v - lo) / (hi - lo)) * bins)))]++;
     const hmax = Math.max(...hist, 1);
@@ -2927,7 +4127,7 @@
 
   const uInput = $('#uInput');
   uInput.value = localStorage.getItem('osu-coach-user') ?? '';
-  $('#uForm').onsubmit = (e) => { e.preventDefault(); if (uInput.value.trim()) runProfile(uInput.value.trim()); };
+  $('#uForm').onsubmit = (e) => { e.preventDefault(); if (!uInput.value.trim()) return; location.hash = '#/perfil/analisis'; runProfile(uInput.value.trim()); };
 
   async function runProfile(name) {
     const prog = $('#uProg'), bar = $('div', prog), status = $('#uStatus'), out = $('#u-result');
@@ -2973,10 +4173,11 @@
       status.textContent = '';
       setTimeout(() => (prog.hidden = true), 400);
       renderProfile(data.user, scores.filter((s) => s.map), db);
+      renderMine(true);
       countUp(out);
     } catch (e) {
       prog.hidden = true;
-      status.textContent = '';
+      status.textContent = psub === 'analisis' ? '' : e.message;
       out.innerHTML = `<div class="error">${esc(e.message)}</div>`;
     }
   }
@@ -3034,8 +4235,7 @@
   function communityHtml(comm) {
     if (!comm) return '';
     const max = Math.max(...comm.cats.map((c) => Math.max(c.mine, c.base)), 0.01);
-    return `<div class="muted" style="font-weight:800;margin:18px 0 6px">${t('Según los jugadores de osu!')} <small style="font-weight:700">${t('tags votados en {n} de tus {m} top plays', { n: comm.count, m: comm.total })}</small></div>
-      ${comm.cats.map((c) => `<div class="bar" style="grid-template-columns:90px 1fr 50px"><div style="color:${c.color};font-weight:800">${t(c.label)}</div>
+    return `${comm.cats.map((c) => `<div class="bar" style="grid-template-columns:90px 1fr 50px"><div style="color:${c.color};font-weight:800">${t(c.label)}</div>
         <div class="track" style="position:relative;overflow:visible"><div class="fill" style="width:${(c.mine / max) * 100}%;background:${c.color}"></div>
           <div title="${t('mapa ranked promedio')}" style="position:absolute;left:${(c.base / max) * 100}%;top:-3px;width:2px;height:16px;background:var(--dim)"></div></div>
         <div class="n">${Math.round(c.mine * 100)}%</div></div>`).join('')}
@@ -3097,6 +4297,10 @@
   // Aviso para los que recién empiezan: los manda al camino por escalones.
   const startHint = () => `<div class="note starthint">🌱 ${t('¿Recién empezás? En <a href="#/empezar">Mapas → Empezando</a> tenés un camino por escalones, con mapas fáciles y consejos.')}</div>`;
   function renderProfile(user, scores, db) {
+    const own = isMe(user.username);
+    seenUser = user.username;
+    if (own) saveCard(user, scores);
+    for (const s of scores) if (s.map.md5) cardMaps.set(s.map.md5, s.map);
     // Sin top plays (cuenta nueva): no hay nada que analizar todavía.
     if (!scores.length) {
       $('#u-result').innerHTML = `<section><div class="panel" style="margin-top:20px">
@@ -3181,10 +4385,12 @@
     const mainMods = normMods((useHd ? 'HD' : '') + (useDt ? 'DT' : useHr ? 'HR' : ''));
     const recLevel = useDt ? { stars: median(dtTop.map((s) => s.map.pp.dt.stars)), bpm: median(dtTop.map((s) => s.map.bpm * 1.5)) }
       : useHr ? { stars: median(hrTop.map((s) => s.map.pp.hr.stars)), bpm: level.bpm } : level;
-    const sections = recs(db, weak, { stars: recLevel.stars + 0.3, bpm: recLevel.bpm }, scores.map((s) => s.map.md5), true, null, mainMods);
+    const auto = L.styleBpm(scores.map((s) => ({ bpm: s.map.bpm, rate: rateOf(modsOf(s)), style: s.map.style })));
+    if (own) { spSave(user.username, auto); if (!$('#sub-resumen').hidden) renderResumen(); }
+    const sections = recs(db, weak, { stars: recLevel.stars + 0.3, bpm: recLevel.bpm, sp: own ? mySp() : spUse(auto), own }, scores.map((s) => s.map.md5), true, null, mainMods);
     farm.mods = normMods(localStorage.getItem(FARM_KEY) ?? mainMods);
     const gapHtml = () => {
-      const list = sections.length && farm.mods !== mainMods ? recsWith(sections[0].block, farm.mods) : sections;
+      const list = sections.length && (farm.mods !== mainMods || sections[0].block.fresh) ? recsWith(sections[0].block, farm.mods) : sections;
       if (list.length) list[0].block.onMods = setProfMods;
       return recSections(list, t('Para cubrir lo que te falta'), t('lo que casi no aparece en tu top, un poco por encima de tu nivel'));
     };
@@ -3199,58 +4405,40 @@
     // Tu nivel base (Mapas y plan): si este perfil es el tuyo. Viejo = la mitad de tu top 20 es de hace más de 6 meses.
     const dates = top20.map((s) => Date.parse(s.date)).filter(Boolean);
     const topLv = { stars: Math.round(recLevel.stars * 100) / 100, bpm: Math.round(recLevel.bpm), dt: useDt, mods: mainMods, old: dates.length >= 5 && median(dates) < Date.now() - OLD_TOP, name: user.username, d: Date.now() };
-    const own = me?.username ? me.username.toLowerCase() === user.username.toLowerCase() : myHist().me?.toLowerCase() === user.username.toLowerCase();
     if (own) { skl.top = topLv; saveSkl(); }
     const beginner = !useDt && level.stars < LOW; // top de menos de 3.5★: se lo manda también al camino
     const myLvLine = () => `<p class="mylv">${t('✓ Tu nivel para Mapas y el Plan de práctica sale de este top: ★{s}.', { s: f1(topLv.stars - (topLv.old ? 0.5 : 0)) })}${topLv.old ? ' ' + t('Tus mejores jugadas son de hace un tiempo: arrancamos medio punto más abajo.') : ''}</p>`;
 
+    const zBar = (g, k) => `<div class="wk"><div>${g.label}</div><div class="bar" style="margin:0;grid-template-columns:1fr"><div class="track"><div class="fill" style="width:${Math.min(100, k * g.z * 50)}%;background:var(--${k > 0 ? 'ok' : 'miss'})"></div></div></div><div class="n">${k > 0 ? '+' : ''}${f1(g.z)}</div></div>`;
+    const aimTxt = t(aimShare > aimPool + 0.02 ? 'Tu top es más de <b style="color:var(--pink)">aim</b> que el mapa promedio.' : aimShare < aimPool - 0.02 ? 'Tu top es más de <b style="color:var(--great)">velocidad</b> que el mapa promedio.' : 'Tu top está equilibrado entre aim y velocidad.');
     $('#u-result').innerHTML = `
-    <div class="hero" style="margin-top:20px">
-      <div class="bg" style="background-image:url('${esc(user.cover)}')"></div>
-      <div class="in" style="grid-template-columns:auto 1fr auto">
-        <div class="thumb" style="width:130px;border-radius:50%;background-image:url('${esc(user.avatar)}')"></div>
-        <div>
-          <h1>${esc(user.username)}</h1>
-          <div class="chips">
-            <span class="chip"><b>PP</b>${cnt(Math.round(user.pp))}</span>
-            <span class="chip"><b>${t('RANK')}</b>${cnt(user.rank, 0, '#')}</span>
-            <span class="chip"><b>${esc(user.country)}</b>${cnt(user.countryRank, 0, '#')}</span>
-            <span class="chip"><b>${t('PRECISIÓN')}</b>${cnt(user.acc, 2, '', '%')}</span>
-            <span class="chip"><b>${t('PARTIDAS')}</b>${cnt(user.playcount)}</span>
-          </div>
-        </div>
-        <div class="result"><div class="muted" style="font-weight:800">${t('Top play')}</div><div class="acc">${cnt(Math.round(scores[0].pp), 0, '', 'pp')}</div><div class="combo">${esc(scores[0].title)}</div></div>
-      </div>
-    </div>
+    ${own ? '' : heroHtml(user, scores[0])}
     ${beginner ? startHint() : ''}
 
-    <section class="profile">
-      <div class="panel">
-        <h2>${t('Tu top 100 en números')}</h2>
-        <div class="tiles" style="margin-top:0">
-          <div class="tile"><div class="k">${t('Nivel')}</div><div class="v">${cnt(level.stars, 1, '★')}</div><div class="s">${t('estrellas sin mods (top 20)')}</div></div>
-          <div class="tile"><div class="k">${t('BPM real')}</div><div class="v">${cnt(Math.round(effBpm))}</div><div class="s">${t('con tus mods')}</div></div>
-          <div class="tile"><div class="k">${t('Full combos')}</div><div class="v">${cnt(fc, 0, '', '%')}</div><div class="s">${t('{a} de {b}', { a: fc, b: scores.length })}</div></div>
-          <div class="tile"><div class="k">${t('Precisión')}</div><div class="v">${cnt(scores.reduce((a, s) => a + s.acc, 0) / scores.length * 100, 1, '', '%')}</div><div class="s">${t('promedio del top')}</div></div>
-        </div>
-        <h2 style="margin-top:22px">${t('Mods')} <small>${t('en tu top 100')}</small></h2>
-        ${modTop.map(([k, n]) => `<div class="bar"><div>${esc(k)}</div><div class="track"><div class="fill" style="width:${n}%;background:var(--pink)"></div></div><div class="n">${playsLabel(n)}</div></div>`).join('')}
-        <h2 style="margin-top:22px">${t('Aim o velocidad')} <small>${t('de qué depende la dificultad de tus mapas')}</small></h2>
+    <section>
+      <h2>${t('Tu top 100 en números')}</h2>
+      <div class="panel flat"><div class="tiles">
+        <div class="tile"><div class="k">${t('Nivel')}</div><div class="v">${cnt(level.stars, 1, '★')}</div><div class="s">${t('estrellas sin mods (top 20)')}</div></div>
+        <div class="tile"><div class="k">${t('BPM real')}</div><div class="v">${cnt(Math.round(effBpm))}</div><div class="s">${t('con tus mods')}</div></div>
+        <div class="tile"><div class="k">${t('Full combos')}</div><div class="v">${cnt(fc, 0, '', '%')}</div><div class="s">${t('{a} de {b}', { a: fc, b: scores.length })}</div></div>
+        <div class="tile"><div class="k">${t('Precisión')}</div><div class="v">${cnt(scores.reduce((a, s) => a + s.acc, 0) / scores.length * 100, 1, '', '%')}</div><div class="s">${t('promedio del top')}</div></div>
+      </div></div>
+      <div class="folds">
+      ${foldBox({ id: 'style', ico: 'aim', name: t('Tu estilo'), sum: strong.length ? `${t('Tu top tiene mucho de…')} ${strong.slice(0, 3).map((g) => g.label).join(', ')}` : t('Nada en particular: tu top es variado.'), open: true, body: `<div class="two even"><div>
+        <h4>${t('Tu top tiene mucho de…')} <small>${t('comparado con un mapa ranked promedio')}</small></h4>
+        ${strong.length ? strong.slice(0, 5).map((g) => zBar(g, 1)).join('') : `<p class="muted">${t('Nada en particular: tu top es variado.')}</p>`}</div>
+        <div><h4>${t('Casi no tenés…')}</h4>
+        ${gaps.length ? gaps.slice(0, 5).map((g) => zBar(g, -1)).join('') : `<p class="muted">${t('No hay huecos claros. ¡Top completo!')}</p>`}
+        <p class="muted" style="margin-top:12px">${t('Lo que casi no aparece en tu top suele ser lo que más te cuesta: abajo tenés mapas para practicarlo.')}</p></div></div>` })}
+      ${comm ? foldBox({ id: 'comm', ico: 'music', name: t('Según los jugadores de osu!'), sum: t('tags votados en {n} de tus {m} top plays', { n: comm.count, m: comm.total }), body: communityHtml(comm) }) : ''}
+      ${foldBox({ id: 'aimspeed', ico: 'wave', name: t('Aim o velocidad'), sum: aimTxt, body: `
         <div class="bar" style="grid-template-columns:70px 1fr 70px"><div class="muted">${t('velocidad')}</div>
           <div class="track" style="position:relative;overflow:visible;background:linear-gradient(90deg,#66ccff55,#ff66aa55)">
             <div style="position:absolute;left:${Math.max(0, Math.min(100, (aimShare - 0.35) / 0.3 * 100))}%;top:-5px;width:4px;height:20px;background:#fff;border-radius:2px"></div>
             <div style="position:absolute;left:${Math.max(0, Math.min(100, (aimPool - 0.35) / 0.3 * 100))}%;top:-3px;width:2px;height:16px;background:var(--dim)"></div>
           </div><div class="muted" style="text-align:right">${t('aim')}</div></div>
-        <p class="muted" style="font-size:13px;margin:6px 0 0">${t(aimShare > aimPool + 0.02 ? 'Tu top es más de <b style="color:var(--pink)">aim</b> que el mapa promedio.' : aimShare < aimPool - 0.02 ? 'Tu top es más de <b style="color:var(--great)">velocidad</b> que el mapa promedio.' : 'Tu top está equilibrado entre aim y velocidad.')} ${t('(la línea gris es el promedio)')}</p>
-      </div>
-      <div class="panel">
-        <h2>${t('Tu estilo')} <small>${t('comparado con un mapa ranked promedio')}</small></h2>
-        <div class="muted" style="font-weight:800;margin-bottom:6px">${t('Tu top tiene mucho de…')}</div>
-        ${strong.length ? strong.slice(0, 5).map((g) => `<div class="wk"><div>${g.label}</div><div class="bar" style="margin:0;grid-template-columns:1fr"><div class="track"><div class="fill" style="width:${Math.min(100, g.z * 50)}%;background:var(--ok)"></div></div></div><div class="n">+${f1(g.z)}</div></div>`).join('') : `<div class="muted">${t('Nada en particular: tu top es variado.')}</div>`}
-        <div class="muted" style="font-weight:800;margin:18px 0 6px">${t('Casi no tenés…')}</div>
-        ${gaps.length ? gaps.slice(0, 5).map((g) => `<div class="wk"><div>${g.label}</div><div class="bar" style="margin:0;grid-template-columns:1fr"><div class="track"><div class="fill" style="width:${Math.min(100, -g.z * 50)}%;background:var(--miss)"></div></div></div><div class="n">${f1(g.z)}</div></div>`).join('') : `<div class="muted">${t('No hay huecos claros. ¡Top completo!')}</div>`}
-        <p class="muted" style="font-size:13px;margin-top:14px">${t('Lo que casi no aparece en tu top suele ser lo que más te cuesta: abajo tenés mapas para practicarlo.')}</p>
-        ${communityHtml(comm)}
+        <p class="muted">${t('de qué depende la dificultad de tus mapas')} ${t('(la línea gris es el promedio)')}</p>` })}
+      ${foldBox({ id: 'mods', ico: 'slider', name: t('Mods'), sum: modTop.map(([k, n]) => `${esc(k)} ${n}`).join(' · '), body: modTop.map(([k, n]) => `<div class="bar"><div>${esc(k)}</div><div class="track"><div class="fill" style="width:${n}%;background:var(--pink)"></div></div><div class="n">${playsLabel(n)}</div></div>`).join('') })}
       </div>
     </section>
 
@@ -3261,23 +4449,20 @@
     </section>
     <div id="gapRecs">${gapHtml()}</div>
 
-    <section>
-      <h2>${t('Tus top plays')}</h2>
-      <div class="panel" style="padding:8px 12px">
+    <section>${foldBox({ id: 'tops', ico: 'chart', name: t('Tus top plays'), sum: `${Math.round(scores[0].pp)}pp · ${esc(scores[0].title)}`, tag: ['', scores.length], body: `<div class="tabx">
         <table class="rtab"><thead><tr><th>#</th><th>${t('Mapa')}</th><th>${t('Mods')}</th><th>★</th><th>${t('Precisión')}</th><th>${t('Misses')}</th><th>pp</th><th></th></tr></thead><tbody>
         ${scores.map((s, i) => `<tr><td class="muted">${i + 1}</td><td class="ttl">${esc(s.artist)} - ${esc(s.title)} <span class="muted">[${esc(s.version)}]</span></td>
           <td>${esc(modsOf(s).join('') || 'NM')}</td><td>${f2(s.stars)}</td><td>${(s.acc * 100).toFixed(2)}%</td>
           <td style="color:${s.misses ? 'var(--miss)' : 'var(--ok)'}">${s.misses}</td><td style="color:var(--pink);font-weight:900">${Math.round(s.pp)}</td>
-          <td><button class="btn" data-similar="${s.map.md5}" data-similar-mods="${normMods(modsOf(s).join(''))}" style="padding:4px 8px;font-size:12px">${t('parecidos')}</button></td></tr>`).join('')}
-        </tbody></table>
-      </div>
+          <td><button class="btn" data-similar="${s.map.md5}" data-similar-mods="${normMods(modsOf(s).join(''))}" style="padding:4px 8px;font-size:12px">${t('parecidos')}</button> ${favBtn(s.map.md5, 'inrow')}</td></tr>`).join('')}
+        </tbody></table></div>` })}
     </section>`;
     renderFarm();
     $('#farmMods').onclick = (e) => { const b = e.target.closest('[data-farm]'); if (b) setProfMods(toggleMod(farm.mods, b.dataset.farm)); };
     // ¿Este top es el tuyo? Si sí, ya es tu nivel base; si no se sabe, lo podés elegir.
     $('#u-result').insertAdjacentHTML('afterbegin', own ? myLvLine()
       : `<p class="mylv">${t('¿Es tu perfil?')} <button type="button" class="btn" id="useTop">${t('Usar este top para mi nivel')}</button></p>`);
-    if (!own) $('#useTop').onclick = (e) => { skl.top = topLv; saveSkl(); e.target.closest('.mylv').outerHTML = myLvLine(); };
+    if (!own) $('#useTop').onclick = (e) => { skl.top = topLv; saveSkl(); e.target.closest('.mylv').outerHTML = myLvLine(); if (!me) { saveCard(user, scores); renderProfile(user, scores, db); renderMine(); } };
   }
 
   // ---------- sesión con osu! ----------
@@ -3320,7 +4505,7 @@
       ? `<a class="me" href="#/perfil" title="${t('Tu perfil')}"><img src="${esc(me.avatar || '')}" alt="">${esc(me.username)}</a><button class="out" id="logout" title="${t('Cerrar sesión')}">✕</button>`
       : loginLink('btn pri login');
     const out = $('#logout');
-    if (out) out.onclick = () => { me = null; localStorage.removeItem(LOGIN_KEY); renderUser(); };
+    if (out) out.onclick = () => { me = null; card = null; localStorage.removeItem(LOGIN_KEY); localStorage.removeItem(CARD_KEY); renderUser(); route(); };
     // En "Tu perfil": invitación grande a iniciar sesión (escribir el nombre queda como alternativa).
     $('#uLogin').innerHTML = me ? '' : `
       <div class="logincard">
@@ -3358,18 +4543,55 @@
     else if (r.error) notify(err(r.error), 6000);
   });
 
+  // ---------- al cerrar: cerrar o dejar en segundo plano (app de Windows; ver "background" en src-tauri/src/main.rs) ----------
+  const winDo = (what, q = {}) => fetch(apiUrl(`window/${what}?${Object.entries(q).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&')}`)).then((r) => r.json()).catch(() => ({}));
+  const closeLabel = () => { $('#closeBtn').textContent = { ask: t('Al cerrar: preguntar'), tray: t('Al cerrar: segundo plano'), close: t('Al cerrar: cerrar') }[state.onClose]; };
+  function initClose() {
+    if (!state.onClose) return;
+    winDo('labels', { open: t('Abrir'), quit: t('Cerrar') });
+    $('#closeOpt').hidden = false; closeLabel();
+    $('#closeBtn').title = t('Qué hace la X de la ventana');
+    $('#closeBtn').onclick = () => { const o = ['ask', 'tray', 'close']; state.onClose = o[(o.indexOf(state.onClose) + 1) % 3]; closeLabel(); winDo('save', { save: state.onClose }); };
+  }
+  // La app avisa que se escondió (o que volvió): nada de música con la ventana escondida.
+  window.osuBg = (on) => { state.bg = on; if (on) { stopPreview(); state.viewer?.pause(); } };
+  window.osuClosing = () => {
+    if ($('#closeAsk')) return;
+    $('#guide [data-g=close]')?.click();
+    document.body.insertAdjacentHTML('beforeend', `<div id="closeAsk" class="guide-bg"><div class="guide closeask" role="dialog" aria-modal="true" aria-labelledby="closeH">
+      <button class="x" data-c="stay" title="${t('Volver a la app')}" aria-label="${t('Volver a la app')}">✕</button>
+      <h3 id="closeH">${t('¿Cerrar o dejar en segundo plano?')}</h3>
+      <p>${t('En segundo plano sigue anotando tus partidas mientras jugás. Queda en un ícono al lado del reloj (si no lo ves, tocá la flechita ^).')}</p>
+      <div class="closeb"><button class="btn" data-c="close">${t('Cerrar')}</button><button class="btn pri" data-c="tray">${t('Dejar en segundo plano')}</button></div>
+      <label class="check"><input type="checkbox"> ${t('No mostrar más')}</label></div></div>`);
+    const bg = $('#closeAsk'), done = (what) => {
+      const save = what !== 'stay' && $('input', bg).checked ? { save: what } : {};
+      bg.remove(); document.removeEventListener('keydown', key);
+      if (save.save) { state.onClose = what; closeLabel(); }
+      winDo(what, save);
+    };
+    const key = (e) => { if (e.key === 'Escape') done('stay'); };
+    document.addEventListener('keydown', key);
+    bg.onclick = (e) => { const c = e.target === bg ? 'stay' : e.target.closest('[data-c]')?.dataset.c; if (c) done(c); };
+    $('.btn.pri', bg).focus();
+  };
+
   // ---------- terminaste un mapa (app de escritorio) ----------
   // osu! guarda cada partida en Data\r; la app pregunta cada pocos segundos cuál es la más nueva.
   function watchPlays() {
-    let last = null;
-    const poll = async () => {
+    let last = null, busy = false;
+    const look = async () => {
+      if (busy) return;
+      busy = true;
       const { replay } = await fetch(apiUrl('latest')).then((r) => r.json()).catch(() => ({}));
       if (replay && (!last || replay.mtime > last.mtime)) {
-        if (last && replay.id !== last.id && replay.mine) showPlayCard(replay).catch(() => {});
+        if (last && replay.id !== last.id) { snLive(replay); syncPlays(12e4).then(() => { sesRefresh(); return sesCheck(replay.mine && Date.now() - replay.mtime < 6e4); }).catch(() => {}); if (replay.mine) showPlayCard(replay).catch(() => {}); }
         last = replay;
       }
-      setTimeout(poll, document.hidden ? 8000 : 4000);
+      busy = false;
     };
+    const poll = async () => { await look(); setTimeout(poll, document.hidden ? 8000 : 4000); };
+    window.osuTick = look; // en segundo plano la llama la app
     poll();
   }
 
@@ -3418,7 +4640,7 @@
     setVolume(volume, 'init');
     await checkLocal();
     renderUser();
-    if (state.desktop) { renderOsuDir(); checkUpdate(); watchPlays(); $('#appLink').hidden = true; $('#appSection').hidden = true; }
+    if (state.desktop) { initClose(); renderOsuDir(); checkUpdate(); watchPlays(); watchSessions(); $('#appLink').hidden = true; $('#appSection').hidden = true; }
     if (loginMsg) $('#uStatus').textContent = loginMsg;
     // Con la sesión iniciada, "Tu perfil" se carga solo con tus top plays.
     if (me && location.hash.startsWith('#/perfil')) { uInput.value = me.username; runProfile(me.username); }

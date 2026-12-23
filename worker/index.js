@@ -4,12 +4,15 @@
 //   GET /api/beatmap/:md5   → { osu, beatmapId, setId }  (el .osu del mapa de un replay)
 //   GET /api/osu/:id        → { osu }                    (el .osu por id de dificultad)
 //   GET /api/user/:nombre   → { user, scores }           (perfil + top 100)
+//   GET /api/recent/:id     → { plays }                  (últimas 24 h con fails, para Sesiones; ver src/recentScores.js)
 //   GET /api/status         → { online: true }
 //   GET /api/login?return=… → manda a iniciar sesión en osu! (OAuth, permiso "identify")
 //   GET /api/callback       → osu! vuelve acá; volvemos a la página con #login=<id, nombre, avatar>
 //     (el token del usuario se usa una sola vez para saber quién es y se descarta: no guardamos nada)
 //     La "Application Callback URL" de la app de osu! tiene que ser  https://<este worker>/api/callback
 // Secretos (wrangler secret put): OSU_CLIENT_ID, OSU_CLIENT_SECRET
+
+import { recentRows } from '../src/recentScores.js';
 
 const BASE = 'https://osu.ppy.sh';
 const UA = 'osu-coach (herramienta de practica; https://github.com/)';
@@ -191,6 +194,18 @@ export default {
       }
 
       if (what === 'osu' && /^\d+$/.test(arg)) return json({ osu: await osuFile(env, arg) }, 200, 'public, max-age=86400');
+
+      if (what === 'recent' && arg) {
+        const who = decodeURIComponent(arg).trim().slice(0, 40);
+        // guardado 2 minutos: la app pregunta cada tanto mientras jugás
+        const cache = store(), key = new Request(`https://cache.osu-coach/recent/${encodeURIComponent(who.toLowerCase())}`);
+        const hit = await cache.match(key);
+        if (hit) return json(await hit.json());
+        const id = /^\d+$/.test(who) ? who : (await api(env, `users/${encodeURIComponent(`@${who}`)}/osu`)).id;
+        const o = { plays: recentRows(await api(env, `users/${id}/scores/recent`, { mode: 'osu', include_fails: 1, limit: 100 })) };
+        ctx.waitUntil(cache.put(key, json(o, 200, 'public, max-age=120')));
+        return json(o);
+      }
 
       if (what === 'user' && arg) {
         const name = decodeURIComponent(arg).trim().slice(0, 40);

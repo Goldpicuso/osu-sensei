@@ -2,7 +2,8 @@
 // (tus carpetas de osu!, la base de mapas ranked). La futura app de escritorio hará lo mismo.
 // Uso: node tools/serve.js [puerto]
 import { createServer } from 'node:http';
-import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { open, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { recentRows } from '../src/recentScores.js';
 import { gunzipSync } from 'node:zlib';
 import { BeatmapDecoder } from 'osu-parsers';
 import { fingerprint } from '../src/fingerprint.js';
@@ -18,6 +19,7 @@ const root = fileURLToPath(new URL(STATIC ? '../dist/' : '../web/', import.meta.
 const port = Number(process.argv[2] || 5173);
 const OSU = process.env.OSU_DIR || 'D:/osu!';
 const SKINS = join(OSU, 'Skins');
+const DATA_R = join(OSU, 'Data', 'r'); // cada partida terminada (stable): <md5 del mapa>-<fecha FILETIME>.osr
 const REPLAY_DIRS = [join(OSU, 'Replays'), process.env.APPDATA && join(process.env.APPDATA, 'osu', 'exports')].filter(Boolean);
 const types = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -143,12 +145,17 @@ async function handleApi(req, res, parts, url) {
       };
       await walk(dir);
     }
+    // ?md5=: también las partidas de ese mapa en Data\r (la app las trae siempre)
+    const md5 = url.searchParams.get('md5');
+    if (md5) for (const n of await readdir(DATA_R).catch(() => [])) {
+      if (n.startsWith(`${md5}-`) && /-\d+\.osr$/.test(n)) out.push({ id: b64(join(DATA_R, n)), name: n, mtime: Number((BigInt(n.slice(33, -4)) - 116444736000000000n) / 10000n), md5 });
+    }
     out.sort((a, b) => b.mtime - a.mtime);
     return json(res, { replays: out.slice(0, limit), total: out.length });
   }
   if (what === 'replay') {
     const p = unb64(arg);
-    if (!REPLAY_DIRS.some((d) => inside(d, p)) || !p.toLowerCase().endsWith('.osr')) return res.writeHead(403).end();
+    if (![...REPLAY_DIRS, DATA_R].some((d) => inside(d, p)) || !p.toLowerCase().endsWith('.osr')) return res.writeHead(403).end();
     return sendFile(req, res, p);
   }
   if (what === 'skins') {
@@ -165,6 +172,28 @@ async function handleApi(req, res, parts, url) {
     const file = decodeURIComponent(parts[2]);
     if (file.includes('..') || file.includes('/') || file.includes('\\')) return res.writeHead(403).end();
     return sendFile(req, res, join(dir, file), 'max-age=3600');
+  }
+  if (what === 'plays') {
+    // Lo mismo que "plays" de la app (src-tauri/src/main.rs): el encabezado de cada partida posterior a ?since=ms
+    const since = Number(url.searchParams.get('since') || 0), rows = [];
+    const files = (await readdir(DATA_R).catch(() => [])).filter((n) => /^[0-9a-f]{32}-\d+\.osr$/.test(n))
+      .map((n) => [Number((BigInt(n.slice(33, -4)) - 116444736000000000n) / 10000n), n]).filter(([d]) => d > since).sort((a, b) => b[0] - a[0]).slice(0, 3000);
+    for (const [d, n] of files) {
+      const f = await open(join(DATA_R, n)), b = Buffer.alloc(512);
+      await f.read(b, 0, 512, 0); await f.close();
+      let o = 5;
+      const str = () => { if (b[o++] !== 11) return ''; const len = b[o++]; o += len; return b.toString('utf8', o - len, o); };
+      if (b[0] !== 0) continue;
+      str(); const player = str(); str();
+      const u = (i) => b.readUInt16LE(o + 2 * i);
+      rows.push([d, n.slice(0, 32), player, u(0), u(1), u(2), u(5), b.readInt32LE(o + 19)]);
+    }
+    return json(res, { plays: rows });
+  }
+  if (what === 'recent') {
+    const who = decodeURIComponent(arg ?? '').trim();
+    const id = /^\d+$/.test(who) ? who : (await api(`users/${encodeURIComponent(`@${who}`)}/osu`)).id;
+    return json(res, { plays: recentRows(await api(`users/${id}/scores/recent`, { mode: 'osu', include_fails: 1, limit: 100 })) });
   }
   if (what === 'user') {
     // Perfil + top 100 de un jugador (datos públicos: no hace falta iniciar sesión)

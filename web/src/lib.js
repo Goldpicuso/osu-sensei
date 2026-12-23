@@ -7,6 +7,8 @@ import { recommend, collectWeaknesses, playerLevel, buildPercentiles, FOCUS } fr
 import { buildScales, averageVector, findSimilar, traits, featureMeans } from '../../src/similar.js';
 import { mapPp, scorePp } from '../../src/pp.js';
 import { fingerprint } from '../../src/fingerprint.js';
+export { ratePlays, splitSessions, habits, sessionWarning, SESSION_GAP } from '../../src/sessions.js';
+export { styleBpm, streamBins, streamLimit } from '../../src/speed.js';
 export { partRows } from '../../src/partRows.js';
 
 // Huella + pp de un mapa a partir del .osu (para mapas que no están en la base).
@@ -26,7 +28,7 @@ export function decodeMaps(data) {
     F.forEach((f, i) => { m[f] = row[i]; });
     m.style = Object.fromEntries(S.map((k, i) => [k, row[F.indexOf('style')][i]]));
     const p = row[F.indexOf('pp')];
-    m.pp = p ? { nm: { ss: p[0], 98: p[1], 95: p[2], stars: p[5] }, dt: { ss: p[3], 98: p[4], stars: p[6] }, ...(p[7] != null && { hr: { stars: p[7], ss: p[8] } }) } : null;
+    m.pp = p ? { nm: { ss: p[0], 98: p[1], 95: p[2], stars: p[5] }, dt: { ss: p[3], 98: p[4], stars: p[6] }, ...(p[7] != null && { hr: { stars: p[7], ss: p[8] } }), ...(p[9] != null && { hrdt: { stars: p[9], ss: p[10] } }) } : null;
     m.rankedDate = m.rankedDate ? `${m.rankedDate}T00:00:00Z` : null;
     m.status = m.status ?? 'ranked'; // bases viejas: no tenían la columna (eran todas ranked)
     // tags de osu! votados por jugadores: [día, id, votos, id, votos…] → [{ id, votes }] (los más votados primero)

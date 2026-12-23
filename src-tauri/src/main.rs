@@ -440,6 +440,41 @@ fn list_replays() -> Vec<Rep> {
     out
 }
 
+/// Encabezado de un .osr de osu!standard: [fecha, md5 del mapa, jugador, 300, 100, 50, misses, mods]. Sin leer la partida entera.
+fn replay_head(p: &Path, md5: &str, ms: u64) -> Option<Value> {
+    let mut b = Vec::with_capacity(512);
+    fs::File::open(p).ok()?.take(512).read_to_end(&mut b).ok()?;
+    if *b.first()? != 0 { return None; } // otro modo de juego
+    let mut o = 5; // modo (1) + versión (4)
+    let mut text = || -> Option<String> {
+        o += 1;
+        if *b.get(o - 1)? != 11 { return Some(String::new()); }
+        let n = *b.get(o)? as usize; // md5 y nombres: siempre menos de 128 bytes
+        o += 1 + n;
+        Some(String::from_utf8_lossy(b.get(o - n..o)?).into_owned())
+    };
+    text()?;
+    let player = text()?;
+    text()?;
+    let short = |i: usize| Some(u16::from_le_bytes([*b.get(o + 2 * i)?, *b.get(o + 2 * i + 1)?]));
+    // 300, 100, 50, geki, katu, miss (2 cada uno) + puntaje (4) + combo (2) + perfecto (1) = 19
+    let mods = i32::from_le_bytes(b.get(o + 19..o + 23)?.try_into().ok()?);
+    Some(json!([ms, md5, player, short(0)?, short(1)?, short(2)?, short(5)?, mods]))
+}
+
+/// Tus partidas terminadas (Data/r) posteriores a `since`, para la pestaña Sesiones. Las 3000 más nuevas.
+fn plays_since(since: u64) -> Vec<Value> {
+    let Some(d) = data_r() else { return vec![] };
+    let mut v: Vec<(u64, String)> = fs::read_dir(&d).into_iter().flatten().flatten().filter_map(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let ms = ticks_ms(&name)?;
+        (ms > since && name.as_bytes().get(32) == Some(&b'-') && name.is_char_boundary(32)).then_some((ms, name))
+    }).collect();
+    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v.truncate(3000);
+    v.iter().filter_map(|(ms, name)| replay_head(&d.join(name), &name[..32], *ms)).collect()
+}
+
 /// "Artista - Título [Dificultad]" desde el .osu que tenés.
 fn map_name(md5: &str) -> Option<String> {
     if INDEX.read().unwrap().is_none() { lookup(""); } // al abrir la app: esperar a que esté el índice
@@ -456,6 +491,98 @@ fn rep_json(r: &Rep) -> Value {
     json!({ "id": hex(&r.path.to_string_lossy()), "name": name, "mtime": r.mtime, "mine": r.md5.is_some(), "md5": r.md5 })
 }
 
+// ---------- segundo plano (Windows): al cerrar, la app puede quedar en un ícono al lado del reloj ----------
+// settings.json, onClose: "tray" (segundo plano), "close" (cerrar) o nada (la página pregunta).
+#[cfg(windows)]
+mod background {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+    static HIDDEN: AtomicBool = AtomicBool::new(false);
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    static TURN: AtomicU32 = AtomicU32::new(0);
+    static LABELS: Mutex<Option<(String, String)>> = Mutex::new(None); // "Abrir" y "Cerrar" en el idioma de la página
+
+    fn js(app: &AppHandle, code: &str) {
+        if let Some(w) = app.get_webview_window("main") { let _ = w.eval(code); }
+    }
+    pub fn labels(open: String, quit: String) { *LABELS.lock().unwrap() = Some((open, quit)); }
+    pub fn stay() { ASKED.store(false, SeqCst); }
+
+    fn tray(app: &AppHandle) -> tauri::Result<()> {
+        let (open, quit) = LABELS.lock().unwrap().clone().unwrap_or(("Abrir".into(), "Cerrar".into()));
+        let menu = Menu::with_items(app, &[&MenuItem::with_id(app, "open", open, true, None::<&str>)?, &MenuItem::with_id(app, "quit", quit, true, None::<&str>)?])?;
+        let mut b = TrayIconBuilder::with_id("bg").tooltip("osu!sensei").menu(&menu).show_menu_on_left_click(false)
+            .on_menu_event(|app, e| if e.id.as_ref() == "quit" { app.exit(0) } else { show(app) })
+            .on_tray_icon_event(|t, e| if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e { show(t.app_handle()) });
+        if let Some(i) = app.default_window_icon() { b = b.icon(i.clone()); }
+        b.build(app).map(|_| ())
+    }
+
+    pub fn hide(app: &AppHandle) {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let a = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                stay();
+                let Some(w) = a.get_webview_window("main") else { return };
+                if HIDDEN.load(SeqCst) { return; }
+                if tray(&a).is_err() { let _ = w.minimize(); return; } // sin ícono no habría cómo volver
+                HIDDEN.store(true, SeqCst);
+                js(&a, "window.osuBg?.(true)");
+                let _ = w.hide();
+                let page: &tauri::Webview = w.as_ref();
+                let _ = page.hide(); // que tampoco dibuje: si no, sigue gastando placa de video mientras jugás
+                // Escondida, el navegador frena los relojes de la página: la app le avisa cada 5 segundos que mire si hay partidas.
+                let turn = TURN.fetch_add(1, SeqCst) + 1;
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(Duration::from_secs(5));
+                    if !HIDDEN.load(SeqCst) || TURN.load(SeqCst) != turn { break; }
+                    js(&a, "window.osuTick?.()");
+                });
+            });
+        });
+    }
+
+    pub fn show(app: &AppHandle) {
+        let app = app.clone();
+        // En otro hilo: el ícono no se puede sacar mientras atiende su propio clic.
+        std::thread::spawn(move || {
+            let a = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                stay();
+                HIDDEN.store(false, SeqCst);
+                a.remove_tray_by_id("bg");
+                if let Some(w) = a.get_webview_window("main") { let page: &tauri::Webview = w.as_ref(); let _ = page.show(); let _ = w.show(); let _ = w.unminimize(); let _ = w.set_focus(); }
+                js(&a, "window.osuBg?.(false)");
+            });
+        });
+    }
+
+    /// La X. Si la página no contesta (se colgó), la segunda X cierra.
+    pub fn on_close(w: &tauri::Window, api: &tauri::CloseRequestApi) {
+        let app = w.app_handle();
+        match settings(&ctx().data)["onClose"].as_str() {
+            Some("close") => {}
+            Some("tray") => { api.prevent_close(); hide(app); }
+            _ => if !ASKED.swap(true, SeqCst) { api.prevent_close(); js(app, "window.osuClosing?.()"); }
+        }
+    }
+
+    /// Aviso de Windows sin sonido y corto. Solo en segundo plano: con la ventana abierta avisa la página.
+    pub fn notify(app: &AppHandle, title: &str, text: &str) -> bool {
+        use tauri_winrt_notification::{Duration as Len, Toast};
+        if !HIDDEN.load(SeqCst) { return false; }
+        // Sin instalar, Windows no conoce la app y no mostraría nada: mientras se programa sale como PowerShell.
+        let id = if cfg!(debug_assertions) { Toast::POWERSHELL_APP_ID.to_string() } else { app.config().identifier.clone() };
+        let a = app.clone();
+        Toast::new(&id).title(title).text1(text).sound(None).duration(Len::Short)
+            .on_activated(move |_| { show(&a); Ok(()) }).show().is_ok()
+    }
+}
+
 // ---------- API local ----------
 fn api(app: &AppHandle, req: &Request<Vec<u8>>, parts: &[String], query: &str) -> Res {
     let what = parts.first().map(String::as_str).unwrap_or("");
@@ -466,7 +593,22 @@ fn api(app: &AppHandle, req: &Request<Vec<u8>>, parts: &[String], query: &str) -
             let n = INDEX.try_read().ok().and_then(|g| g.as_ref().map(|i| i.by_md5.len())).unwrap_or(0);
             json_res(200, json!({ "local": true, "desktop": true, "online": true,
                 "osuDir": osu_dir().map(|p| p.to_string_lossy().into_owned()),
-                "lazerDir": lazer_dir("").map(|p| p.to_string_lossy().trim_end_matches(['/', '\\']).to_string()), "mapsIndexed": n }))
+                "lazerDir": lazer_dir("").map(|p| p.to_string_lossy().trim_end_matches(['/', '\\']).to_string()), "mapsIndexed": n,
+                "onClose": if cfg!(windows) { json!(settings(&ctx().data)["onClose"].as_str().unwrap_or("ask")) } else { Value::Null } }))
+        }
+        #[cfg(windows)]
+        "window" => {
+            let q = |k: &str| query.split('&').find_map(|kv| kv.strip_prefix(k)?.strip_prefix('=')).map(pct_decode).unwrap_or_default();
+            if ["tray", "close", "ask"].contains(&q("save").as_str()) { save_setting("onClose", Path::new(&q("save"))); }
+            match arg {
+                "tray" => background::hide(app),
+                "close" => app.exit(0),
+                "stay" => background::stay(),
+                "labels" => background::labels(q("open"), q("quit")),
+                "notify" => return json_res(200, json!({ "ok": background::notify(app, &q("title"), &q("text")) })),
+                _ => {}
+            }
+            json_res(200, json!({ "ok": true }))
         }
         "owned" => json_res(200, json!({ "md5s": owned_md5s() })),
         "applogin" => match app_login(app.clone()) {
@@ -508,9 +650,15 @@ fn api(app: &AppHandle, req: &Request<Vec<u8>>, parts: &[String], query: &str) -
         }
         "replays" => {
             let limit = query.split('&').find_map(|kv| kv.strip_prefix("limit=")).and_then(|v| v.parse().ok()).unwrap_or(50usize);
-            let all = list_replays();
+            let mut all = list_replays();
+            // ?md5=: solo las partidas de ese mapa (y las exportadas, que no dicen de qué mapa son)
+            if let Some(m) = query.split('&').find_map(|kv| kv.strip_prefix("md5=")) { all.retain(|r| r.md5.as_deref().map_or(true, |x| x == m)); }
             let list: Vec<Value> = all.iter().take(limit).map(rep_json).collect();
             json_res(200, json!({ "replays": list, "total": all.len() }))
+        }
+        "plays" => {
+            let since = query.split('&').find_map(|kv| kv.strip_prefix("since=")).and_then(|v| v.parse().ok()).unwrap_or(0u64);
+            json_res(200, json!({ "plays": plays_since(since) }))
         }
         // La partida más nueva (la página pregunta cada pocos segundos para avisarte cuando terminás un mapa).
         "latest" => json_res(200, json!({ "replay": list_replays().first().map(rep_json) })),
@@ -744,8 +892,12 @@ fn main() {
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
+    let app = tauri::Builder::default();
+    // Abrirla de nuevo trae la ventana que ya está (tiene que ser el primer plugin).
+    #[cfg(windows)]
+    let app = app.plugin(tauri_plugin_single_instance::init(|app, _, _| background::show(app)))
+        .on_window_event(|w, e| if let tauri::WindowEvent::CloseRequested { api, .. } = e { background::on_close(w, api) });
+    app.plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("coach", |ctx, req, responder| {
@@ -785,7 +937,22 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::without_appdir;
+    use super::{replay_head, without_appdir};
+    #[test]
+    fn lee_el_encabezado_de_un_replay() {
+        let mut b = vec![0u8, 1, 2, 3, 4];
+        for s in ["0123456789abcdef0123456789abcdef", "Jugador", "fedcba9876543210fedcba9876543210"] { b.push(11); b.push(s.len() as u8); b.extend(s.as_bytes()); }
+        for n in [300u16, 20, 3, 0, 0, 7] { b.extend(n.to_le_bytes()); }
+        b.extend(123456i32.to_le_bytes()); b.extend(250u16.to_le_bytes()); b.push(0); b.extend(72i32.to_le_bytes());
+        let p = std::env::temp_dir().join("osu-sensei-prueba.osr");
+        std::fs::write(&p, &b).unwrap();
+        let ok = replay_head(&p, "abc", 5);
+        std::fs::write(&p, &b[..60]).unwrap(); // cortado: no tiene que romperse
+        let cut = replay_head(&p, "abc", 5);
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(ok, Some(serde_json::json!([5, "abc", "Jugador", 300, 20, 3, 7, 72])));
+        assert_eq!(cut, None);
+    }
     #[test]
     fn saca_solo_lo_del_appimage() {
         let d = "/tmp/.mount_osu1";

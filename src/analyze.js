@@ -490,7 +490,7 @@ export function analyze(score, beatmap, replayInfo = {}) {
       mods: extra?.mods?.length
         ? extra.mods.map((m) => m.acronym + (m.settings?.speed_change ? `(${m.settings.speed_change}x)` : '')).join('')
         : mods.acronyms?.join('') || 'NM',
-      rate,
+      rate, span: [sb.hitObjects[0], sb.hitObjects.at(-1)].map((o) => o?.startTime ?? 0), // primera y última nota (ms)
     },
     client,
     score: {
@@ -520,6 +520,7 @@ export function analyze(score, beatmap, replayInfo = {}) {
       streamMeanError: mean(streamLate.map((o) => o.hitError)),
       windows,
       byKind: timingByKind, halves: timingHalves, streamHalves: timingStreamHalves,
+      streams: streamRhythm(objs, rate), breaks: afterBreaks(objs, rate), hand: handTiming(objs, fr, rate),
     },
     meh: {
       total: mehs.length, byKind: mehByKind,
@@ -549,6 +550,70 @@ export function analyze(score, beatmap, replayInfo = {}) {
   return result;
 }
 
+// ---------- ritmo dentro de cada stream ----------
+// En un stream parejo el error de cada golpe no tiene tendencia. Si va bajando, te adelantás cada vez más (te apurás); si sube,
+// te quedás atrás. Se mide stream por stream: en el promedio, uno apurado y otro atrasado se tapan.
+// Devuelve [{ t (ms), n, bpm, tap (BPM al que tocaste), drift (ms de punta a punta, + = atrasado), off (se corrió de verdad), errs: [ms|null] }]
+function streamRhythm(objs, rate) {
+  const out = [];
+  let run = [], gap = 0;
+  const end = () => {
+    const xs = run.map((o, i) => [i, o.hitError]).filter(([, e]) => e !== undefined).map(([i, e]) => [i, e / rate]);
+    if (run.length >= 7 && xs.length >= 6) {
+      const mx = mean(xs.map((x) => x[0])), my = mean(xs.map((x) => x[1])), v = xs.reduce((s, [a]) => s + (a - mx) ** 2, 0);
+      const k = xs.reduce((s, [a, b]) => s + (a - mx) * (b - my), 0) / v; // ms que te corrés por nota
+      const err = Math.sqrt(xs.reduce((s, [a, b]) => s + (b - my - k * (a - mx)) ** 2, 0) / (xs.length - 2) / v);
+      const g = (run.at(-1).time - run[0].time) / rate / (run.length - 1), drift = k * (run.length - 1);
+      out.push({ t: Math.round(run[0].time), n: run.length, bpm: Math.round(15000 / g), tap: Math.round(15000 / (g + k)), drift: Math.round(drift),
+        off: Math.abs(drift) >= 22 && Math.abs(k) >= 2.5 * err, errs: run.map((o) => (o.hitError === undefined ? null : Math.round(o.hitError / rate))) });
+    }
+    run = [];
+  };
+  for (let i = 1; i < objs.length; i++) {
+    const d = (objs[i].time - objs[i - 1].time) / rate;
+    if (d <= 25 || d > 125) { end(); continue; } // más lento que 1/4 a 120 BPM ya no es un stream
+    if (run.length && Math.abs(d - gap) > gap * 0.12) end();
+    if (!run.length) { run = [objs[i - 1]]; gap = d; }
+    run.push(objs[i]);
+  }
+  end();
+  return out;
+}
+// La primera nota después de una pausa de 1 segundo o más: ¿entrás a tiempo?
+function afterBreaks(objs, rate) {
+  const e = objs.filter((o, i) => i && o.gap >= 1000 && o.hitError !== undefined).map((o) => o.hitError / rate);
+  return { n: e.length, mean: e.length ? mean(e) : 0, se: e.length > 1 ? std(e) / Math.sqrt(e.length) : Infinity };
+}
+
+// ---------- la mano contra la canción ----------
+// A veces el cursor hace bien el dibujo del patrón pero antes (o después) que las notas: los dedos tocan a tiempo e igual es miss.
+// Cada 6 notas seguidas se busca cuánto hay que correr el cursor en el tiempo para que pase justo por ellas. Solo cuenta si así
+// encaja mucho mejor y hubo misses de aim. Devuelve [{ t, end (ms del mapa), lead (ms reales, - = adelantada), gap (ms entre notas), miss }]
+function handTiming(objs, fr, rate) {
+  const W = 6, all = [];
+  const median = (a) => [...a].sort((p, q) => p - q)[a.length >> 1];
+  for (let i = 0; i + W <= objs.length; i++) {
+    const w = objs.slice(i, i + W), gaps = w.slice(1).map((o, j) => (o.time - w[j].time) / rate);
+    if (Math.max(...gaps) > 260 || Math.min(...gaps) < 100) continue; // muy separadas (se puede esperar) o streams
+    if (w.some((o, j) => j < W - 1 && o.isSlider)) continue; // en un slider el cursor sigue la bola
+    if (w.some((o, j) => j && dist(o.pos, w[j - 1].pos) < 45)) continue; // casi encimadas: no se sabe a cuál va
+    const gap = median(gaps);
+    const off = (k) => mean(w.map((o) => dist(cursorAt(fr, o.time + k * rate), o.pos)));
+    let lead = 0, best = Infinity;
+    for (let k = -gap * 1.15; k <= gap * 1.15; k += 6) { const c = off(k); if (c < best) { best = c; lead = k; } }
+    all.push({ i, lead, gap, best, now: off(0), r: w[0].radius, miss: w.filter((o) => o.result === 0 && o.missKind === 'aim').length });
+  }
+  if (!all.length) return [];
+  const usual = median(all.map((x) => x.lead)), out = []; // lo que te adelantás siempre en este mapa no es el problema
+  for (const x of all) {
+    if (x.miss < 2 || Math.abs(x.lead - usual) < x.gap * 0.3 || Math.abs(x.lead) < x.gap * 0.3 || x.best > x.r * 0.95 || x.now < x.r || x.best > x.now * 0.6) continue;
+    const l = out.at(-1), end = x.i + W - 1;
+    if (l && x.i <= l.b + 4 && Math.sign(l.lead) === Math.sign(x.lead)) { l.b = end; if (Math.abs(x.lead) > Math.abs(l.lead)) { l.lead = x.lead; l.gap = x.gap; } }
+    else out.push({ a: x.i, b: end, lead: x.lead, gap: x.gap });
+  }
+  return out.map((g) => ({ t: Math.round(objs[g.a].time), end: Math.round(objs[g.b].time), lead: Math.round(g.lead), gap: Math.round(g.gap), miss: objs.slice(g.a, g.b + 1).filter((o) => o.result === 0).length }));
+}
+
 // ---------- conclusiones en español ----------
 
 function findings(r) {
@@ -559,6 +624,39 @@ function findings(r) {
   // Cada texto va como [plantilla, valores]: así la página lo puede traducir (web/i18n.js) y acá queda en español.
   const fill = (x) => (Array.isArray(x) ? x[0].replace(/\{(\w+)\}/g, (m, k) => (k in x[1] ? x[1][k] : m)) : x);
   const add = (id, severity, title, detail, tip) => out.push({ id, severity, title: fill(title), detail: fill(detail), tip: tip && fill(tip), tr: { title, detail, tip } });
+
+  // Te corrés del ritmo dentro de los streams. Va primero: muchas veces es la causa de los 100 y del UR que salen abajo.
+  const ST = r.timing.streams, off = ST.filter((s) => s.off), drifts = off.length >= 2 && off.length >= ST.length * 0.2;
+  if (drifts) {
+    const w = off.reduce((a, b) => (Math.abs(b.drift) > Math.abs(a.drift) ? b : a)), fast = off.filter((s) => s.drift < 0).length / off.length;
+    const at = Math.round(w.t / 1000);
+    add('streams', off.length >= ST.length * 0.4 ? 'alta' : 'media',
+      fast >= 0.7 ? 'Te apurás en los streams' : fast <= 0.3 ? 'Te vas quedando atrás en los streams' : 'Perdés el ritmo en los streams',
+      [w.drift < 0 ? 'Te corrés del ritmo en {a} de {b} streams. El peor, en {t}: en {n} notas te adelantás {d} ms, porque tocás a {x} BPM y el stream va a {y}.'
+        : 'Te corrés del ritmo en {a} de {b} streams. El peor, en {t}: en {n} notas te atrasás {d} ms, porque tocás a {x} BPM y el stream va a {y}.',
+      { a: off.length, b: ST.length, t: `${Math.floor(at / 60)}:${String(at % 60).padStart(2, '0')}`, n: w.n, d: Math.abs(w.drift), x: w.tap, y: w.bpm }],
+      fast >= 0.7 ? 'Practicá streams a 10-20 BPM menos escuchando la batería, no tus dedos: la última nota tiene que caer tan a tiempo como la primera. Tensar la mano hace que te apures.'
+        : fast <= 0.3 ? 'La velocidad te queda justa: practicá a 10-20 BPM menos, con los dedos sueltos, y subí de a 5 cuando la última nota te caiga a tiempo.'
+        : 'A veces te apurás y a veces te atrasás: los dedos no están siguiendo la canción. Practicá a 10-20 BPM menos y marcá en la cabeza la primera de cada 4 notas.');
+  }
+  // La mano va por delante (o por detrás) de la canción: parecen misses de aim, pero es timing.
+  const HD = r.timing.hand;
+  if (HD.length) {
+    const w = HD.reduce((a, b) => (Math.abs(b.lead) > Math.abs(a.lead) ? b : a)), ahead = w.lead < 0, at = Math.round(w.t / 1000);
+    add('hand-timing', w.miss >= 4 || HD.length >= 2 ? 'alta' : 'media', ahead ? 'La mano se te adelanta a la canción' : 'La mano se te queda atrás de la canción',
+      [ahead ? 'En {t} tocás a tiempo, pero el cursor va hasta {d} ms adelantado (entre nota y nota hay {g} ms): {n} misses. Parecen de aim, pero el movimiento está bien: lo hacés antes de tiempo.'
+        : 'En {t} tocás a tiempo, pero el cursor va hasta {d} ms atrasado (entre nota y nota hay {g} ms): {n} misses. Parecen de aim, pero el movimiento está bien: lo hacés tarde.',
+      { t: `${Math.floor(at / 60)}:${String(at % 60).padStart(2, '0')}`, d: Math.abs(w.lead), g: w.gap, n: w.miss }],
+      ahead ? 'Frená un instante en cada círculo y salí recién cuando tocás, sin girar de largo. Pasa mucho en patrones fáciles que se repiten: la mano entra en piloto automático.'
+        : 'Mirá el círculo que viene, no el que estás tocando, y salí apenas tocás. Si no llegás, practicá el mismo patrón a 10-20 BPM menos.');
+  }
+  const br = r.timing.breaks;
+  if (br.n >= 6 && Math.abs(br.mean) >= 15 && Math.abs(br.mean) >= 2.5 * br.se && Math.abs(br.mean - r.timing.meanError / r.map.rate) >= 12) {
+    const early = br.mean < 0;
+    add('after-break', 'media', early ? 'Entrás antes de tiempo después de las pausas' : 'Entrás tarde después de las pausas',
+      [early ? 'La primera nota después de cada pausa la tocás {d} ms antes, en promedio ({n} pausas).' : 'La primera nota después de cada pausa la tocás {d} ms tarde, en promedio ({n} pausas).', { d: Math.abs(br.mean).toFixed(0), n: br.n }],
+      'En las pausas seguí contando el ritmo o mové el pie: así entrás con la canción y no apenas ves el círculo.');
+  }
 
   for (const [kind, g] of Object.entries(r.byKind)) {
     if (kind === 'otro' || g.n < 8) continue;
@@ -651,7 +749,7 @@ function findings(r) {
       [t.meanError > 0 ? 'En promedio tocás {ms} ms tarde.' : 'En promedio tocás {ms} ms temprano.', { ms: Math.abs(t.meanError).toFixed(1) }],
       'Si siempre te pasa, ajustá el offset local del mapa (Alt + o +/-) o el offset global en Opciones.');
   }
-  if (sh.final.n + sh.inicio.n >= 10 && t.streamMeanError - t.meanError >= 8) {
+  if (!drifts && sh.final.n + sh.inicio.n >= 10 && t.streamMeanError - t.meanError >= 8) {
     add('stream-speed', 'media', 'Llegás tarde en los streams',
       ['En los streams largos tocás {a} ms tarde (en el resto: {b} ms). Te cuesta mantener la velocidad.', { a: t.streamMeanError.toFixed(1), b: t.meanError.toFixed(1) }],
       'Practicá streams a menor BPM con metrónomo mental: buscá tocar parejo, no rápido.');
@@ -671,6 +769,7 @@ function findings(r) {
   for (const [kind, g] of shifted) {
     const early = g.mean < g.rest.mean, isJump = kind.startsWith('salto');
     if (!early && kind === 'stream largo' && has('stream-speed')) continue; // ya está dicho arriba
+    if (drifts && (kind === 'stream largo' || kind === 'burst')) continue; // el promedio engaña: te corrés dentro de cada stream
     add(KIND_ID[kind], Math.abs(g.mean - g.rest.mean) >= 12 ? 'media' : 'baja',
       [early ? 'Tocás temprano en {k}' : 'Tocás tarde en {k}', { k: KIND_NAME[kind] }],
       [early ? 'En {k} tocás {d} ms antes que en el resto del mapa (error promedio {a} ms contra {b} ms; negativo = temprano).' : 'En {k} tocás {d} ms después que en el resto del mapa (error promedio {a} ms contra {b} ms; positivo = tarde).',
@@ -684,7 +783,7 @@ function findings(r) {
   const shaky = Object.entries(t.byKind)
     .filter(([, g]) => g.n >= 25 && g.rest.n >= 25 && g.ur >= g.rest.ur * 1.3 && g.ur - g.rest.ur >= 25)
     .sort((a, b) => b[1].ur / b[1].rest.ur - a[1].ur / a[1].rest.ur)[0];
-  if (shaky) {
+  if (shaky && !(drifts && (shaky[0] === 'stream largo' || shaky[0] === 'burst'))) {
     const [kind, g] = shaky;
     add(KIND_ID[kind], 'media', ['Tu timing es más irregular en {k}', { k: KIND_NAME[kind] }],
       ['Tu UR en {k} es {a}, contra {b} en el resto del mapa (más bajo = más parejo).', { k: KIND_NAME[kind], a: g.ur.toFixed(0), b: g.rest.ur.toFixed(0) }],

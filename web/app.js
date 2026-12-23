@@ -222,13 +222,16 @@
       const p = (location.hash.match(/#\/perfil\/(\w+)/) || [])[1];
       psub = PSUBS.includes(p) ? p : 'resumen';
       renderMine(); renderProgress();
+      const g = $('#psubHelp');
+      g.hidden = !GUIDES[psub]; g.onclick = () => showGuide(psub);
+      if (GUIDES[psub]) firstGuide(psub, `#sub-${psub}`);
     }
     if (tab === 'descargas') renderPack();
     if (tab === 'pack') renderShared();
     if (tab !== 'analizar') state.viewer?.pause();
     $('nav').classList.remove('open'); // menú de pantallas chicas
   }
-  window.addEventListener('hashchange', route);
+  window.addEventListener('hashchange', () => { $('#guide [data-g=close]')?.click(); route(); }); // al cambiar de sección se cierra la guía de la anterior
   $('#navToggle').onclick = () => $('nav').classList.toggle('open');
 
   // ---------- volumen de las canciones (previews y visor), se recuerda ----------
@@ -347,6 +350,23 @@
       ['play', 'Jugarlo', 'Cada sesión trae un mapa para calentar, los del foco del día y un desafío un poco más difícil. Jugalos en orden y tildá cada uno al terminarlo, aunque no lo pases.'],
       ['progress', 'Ver si mejorás', 'Tocá 🔍 analizar en cada mapa (o anotá el intento a mano). Arriba vas a ver el informe de la semana, y tu nivel por habilidad se ajusta solo.'],
     ],
+    analizar: [
+      ['rmain', 'Lo más importante', 'Arriba va lo que más te costó en esta partida y qué hacer. Tocá ▶ y vas justo al momento donde pasó.'],
+      ['rview', 'Mirá cada error', 'En tu replay, los botones de error te llevan de uno a otro. Bajá la velocidad para verlo en cámara lenta.'],
+      ['rfolds', 'Los detalles', 'Cada tarjeta se abre con un clic. Las rojas son para trabajar y las verdes ya te salen bien.'],
+      ['rrecs', 'Practicalo', 'Al final hay mapas elegidos según lo que te falló. ¿Este mapa se te resiste? Tocá 🎯 snipe y no lo sueltes.'],
+    ],
+    snipe: [
+      ['snpick', 'Elegí un mapa', 'Tocá 🎯 snipe en un mapa que no te sale y elegí tu objetivo: pasarlo, sacarle S o SS, o pasarlo con mods.'],
+      ['sntries', 'Sumá tries', 'Cada barra es un try: tocala y ves el replay. Si fallás, apretá F2 en la pantalla de fail para guardarlo. La app lo anota sola; en la web lo subís vos.'],
+      ['snbetter', 'Mirá qué mejoraste', 'Comparo tu último try con los anteriores: qué mejoró, qué falta y en qué parte del mapa te trabás.'],
+      ['sntro', 'Ganate el trofeo', 'Cuando lo lográs, el mapa va a tu vitrina con un trofeo. Desde ahí podés ir por un objetivo más difícil.'],
+    ],
+    sesiones: [
+      ['sesbar', 'Tu sesión', 'Cada barra es una partida. Verde: mejor que lo tuyo. Amarillo: peor. Rojo: fail. Tocá una para ver el replay.'],
+      ['seshab', 'Tus hábitos', 'Con tus partidas te muestro cuándo te cansás, a qué hora jugás mejor y si te sirve repetir un mapa.'],
+      ['sesbrk', 'El descanso', 'Si venís bajando, te aviso para que cortes un rato. La app te lo muestra apenas terminás un mapa, y lo podés apagar en esta pestaña.'],
+    ],
   };
   // Escenas de las guías: una maqueta chiquita de la app que se mueve sola (CSS, en bucle). Con modo liviano o
   // "reducir movimiento" se ve quieta, en su estado final. Los textos se traducen como el resto.
@@ -364,6 +384,24 @@
         <div class="card"><span class="cv"></span><span class="tx"><i></i><i></i></span><span class="an">🔍 ${t('analizar')}</span></div>
         <div class="res"><b>96.2%</b> · 2✕ · <span>${t('Rompés sliders')}</span></div>
         <div class="lvl"><span>${t('Sliders')}</span><div class="bar"><i></i></div><b>★6.1 → ★6.3</b></div>${CURSOR}</div>`,
+    // analizar
+    rmain: () => `<div class="gs gs-rmain"><div class="card"><small>${t('Lo más importante')}</small><b>${t('Rompés sliders')}</b><span class="tx"><i></i><i></i></span><span class="go">▶ ${t('Ver en {t}', { t: '1:12' })}</span></div>
+        <div class="line"><i class="e" style="left:22%"></i><i class="e" style="left:48%"></i><i class="e on" style="left:71%"></i><b></b></div>${CURSOR}</div>`,
+    rview: () => `<div class="gs gs-rview"><div class="st"><u></u><em></em><s></s><strong>✕</strong></div>
+        <div class="ct"><span>${t('◀ error')}</span><span class="nx">${t('error ▶')}</span><span class="on">0.25x</span></div>${CURSOR}</div>`,
+    rfolds: () => `<div class="gs gs-rfolds">${[['bad', 'Para trabajar', 'wave'], ['ok', 'Bien', 'aim'], ['', 'Normal', 'clock']].map(([c, x, k], i) => `<div class="f f${i}">${icon(k)}<span class="tx"><i></i><i></i></span><span class="ftag ${c}">${t(x)}</span>${i ? '' : '<div class="in"><i></i><i></i><i></i></div>'}</div>`).join('')}${CURSOR}</div>`,
+    rrecs: () => `<div class="gs gs-play gs-rrecs">${[['#4fc0ff', 4.9], ['#ff66aa', 5.2], ['#c645b8', 5.4]].map(([c, s], i) => `<div class="row" style="--i:${i}"><span class="cv" style="background:${c}"></span><span class="tx"><i></i><i></i></span><span class="sn">🎯 snipe</span>${starBadge(s)}</div>`).join('')}</div>`,
+    // snipe
+    snpick: () => `<div class="gs gs-snpick"><div class="card"><span class="cv"></span><span class="tx"><i></i><i></i></span><span class="go">🎯 snipe</span></div>
+        <div class="gl"><span class="c g0">${t('Pasarlo')}</span><span class="c">${t('Sacarle S')}</span><span class="c">${t('Sacarle SS')}</span></div>${CURSOR}</div>`,
+    sntries: () => `<div class="gs gs-bars gs-sntries"><div class="bs">${[28, 36, 32, 48, 44, 60, 56, 74, 92].map((h, i) => `<i style="--i:${i};height:${h}px" class="${i === 8 ? 'g' : ''}"></i>`).join('')}</div><kbd>F2</kbd></div>`,
+    snbetter: () => `<div class="gs gs-snbetter"><div class="cs"><div><b>${t('Qué mejoraste')}</b><p class="g">✓<i></i></p><p class="g">✓<i style="width:52%"></i></p></div><div><b>${t('Para trabajar')}</b><p class="r">✗<i></i></p></div></div>
+        <div class="line"><i class="hot"></i><small>1:03</small></div></div>`,
+    sntro: () => `<div class="gs gs-sntro"><div class="cup">🏆</div>${[0, 1, 3, 4, 5, 7].map((i) => `<i class="cf" style="--i:${i};--a:${i * 45}deg"></i>`).join('')}<span class="nxg">${t('Sacarle S')} →</span></div>`,
+    // sesiones
+    sesbar: () => `<div class="gs gs-sesbar">${[[34, 'g'], [20, 'g'], [-26, 'y'], [44, 'g'], [-44, 'r'], [16, 'g'], [-18, 'y'], [30, 'g']].map(([h, c], i) => `<i class="${c}" style="--i:${i};left:${14 + i * 40}px;height:${Math.abs(h)}px;${h > 0 ? `top:${62 - h}px` : 'top:62px'}"></i>`).join('')}<div class="pop"><span class="cv"></span><span class="tx"><i></i><i></i></span><b>96.2%</b></div>${CURSOR}</div>`,
+    seshab: () => `<div class="gs gs-bars gs-seshab"><div class="bs">${[78, 84, 80, 62, 48, 34].map((h, i) => `<i style="--i:${i};height:${h}px" class="${i < 3 ? 'g' : 'y'}"></i>`).join('')}</div><span class="cut">25 min</span></div>`,
+    sesbrk: () => `<div class="gs gs-sesbrk"><div class="scr"><i></i><i></i><i></i></div><div class="tst"><small>${t('¿Un descanso?')}</small><span class="tx"><i></i><i></i></span></div></div>`,
   };
   const GUIDE_KEY = 'osu-coach-guides';
   const guideSeen = (id) => { try { return JSON.parse(localStorage.getItem(GUIDE_KEY) || '{}')[id]; } catch { return true; } };
@@ -475,6 +513,8 @@
   window.addEventListener('hashchange', warmNav); // al rato vuelve a ofrecerse
   setTimeout(warmNav);
 
+  // La guía sale sola la primera vez, y solo si la sección sigue a la vista y no hay otra ventana abierta.
+  const firstGuide = (id, sel) => { if (!guideSeen(id)) setTimeout(() => { if ($(sel)?.offsetParent && !$('#guide') && !$('#closeAsk')) showGuide(id); }, 500); };
   // Botón "?" al final de un título, para volver a ver la guía.
   function helpButton(sel, id) {
     const h = $(sel);
@@ -2228,7 +2268,7 @@
     const title = restS.replace(/ \[[^\]]*\]$/, ''), version = restS.match(/\[([^\]]*)\]$/)?.[1];
     const setId = A.map.setId, fnd = findingsHtml(A, D.rep);
     $('#a-result').innerHTML = `
-    <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:18px"><button class="btn" id="aCmp">${t('⚖ Comparar con otro replay')}</button><button class="btn" id="aNew">${t('← Analizar otro replay')}</button></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:18px"><button type="button" class="helpbtn" id="aHelp" title="${t('Cómo funciona')}" aria-label="${t('Cómo funciona')}">?</button><button class="btn" id="aCmp">${t('⚖ Comparar con otro replay')}</button><button class="btn" id="aNew">${t('← Analizar otro replay')}</button></div>
     <div class="hero ahero" style="margin-top:10px">
       <div class="bg" style="background-image:url('${cover(setId)}')"></div>
       <div class="in">
@@ -2317,6 +2357,7 @@
     ${recSections(D.sections, t('Mapas para practicar'), t('elegidos según lo que te falló, un poco más fáciles que este'))}`;
 
     setupCompare(D);
+    $('#aHelp').onclick = () => showGuide('analizar'); firstGuide('analizar', '#aHelp');
     $('#aNew').onclick = () => { state.viewer?.destroy(); state.viewer = null; $('#a-result').innerHTML = ''; $('#a-start').hidden = false; };
     drawTimeline(A);
     setupViewer(D.viewer, A);

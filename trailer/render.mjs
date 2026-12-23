@@ -2,7 +2,7 @@
 // Uso: node render.mjs v           → osu-sensei-trailer-vertical.mp4  (1080x1920, TikTok)
 //      node render.mjs h           → osu-sensei-trailer-16x9.mp4          (1920x1080, Reddit/Discord/GitHub)
 //      node render.mjs v stills 1.2 5 9.8   → shots/still-v-<t>.jpg (cuadros sueltos para revisar)
-//      CUT=06 node render.mjs v|h           → el trailer de la actualización 0.4 → 0.6 (comp-06.html); CUT=07 → 0.6 → 0.7
+//      CUT=06 node render.mjs v|h           → el trailer de la actualización 0.4 → 0.6 (comp-06.html); CUT=07 → 0.6 → 0.7; CUT=09 → 0.7 → 0.9
 //                                             → osu-sensei-0.6-update-vertical.mp4 / -16x9.mp4
 import { chromium } from 'playwright-core';
 import { createServer } from 'node:http';

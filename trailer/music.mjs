@@ -82,8 +82,8 @@ function pop(t, note, amp = 0.2) { // nota corta para las palabras del principio
 }
 
 // Acordes (uno por compás): Am F C G
-const CHORDS = [[57, 60, 64], [53, 57, 60], [48, 52, 55], [55, 59, 62]];
-const ROOTS = [45, 41, 48, 43];
+const CHORDS = TL.MUSIC?.chords ?? [[57, 60, 64], [53, 57, 60], [48, 52, 55], [55, 59, 62]];
+const ROOTS = TL.MUSIC?.roots ?? [45, 41, 48, 43];
 const chordAt = (bar) => CHORDS[((bar % 4) + 4) % 4];
 
 // Bombo para el "sidechain" (el pad respira con el bombo)
@@ -92,12 +92,13 @@ const OUT = SCENES.find((s) => s.id === 'outro').from; // compás donde empieza 
 // partes del arreglo (el trailer de la actualización trae las suyas en timeline-06.js)
 const M = { grooveFrom: 3, arpFrom: 5, cutsFrom: 3, impactBar: 2, finalHit: bt(OUT + 2), ...(TL.MUSIC ?? {}) };
 const GROOVE = [M.grooveFrom, OUT]; // compases con ritmo completo
+const quiet = (bar) => !!M.breaks?.includes(bar); // compases sin batería ni bajo
 const lastKickBefore = (t) => { let k = -9; for (const x of kicks) { if (x <= t) k = x; else break; } return k; };
 
 // ---------- arreglo ----------
 const totalBars = Math.ceil(DURATION / BAR);
 for (let bar = 0; bar < totalBars; bar++) {
-  const groove = bar >= GROOVE[0] && bar < GROOVE[1];
+  const groove = bar >= GROOVE[0] && bar < GROOVE[1] && !quiet(bar);
   const outro = bar >= GROOVE[1];
   for (let b = 0; b < 4; b++) {
     const t = bt(bar, b);
@@ -139,6 +140,7 @@ kicks.sort((a, b) => a - b);
 
 // Bajo: corcheas a contratiempo
 for (let bar = GROOVE[0]; bar < GROOVE[1]; bar++) {
+  if (quiet(bar)) continue;
   const root = ROOTS[bar % 4];
   for (let k = 0; k < 4; k++) {
     const t = bt(bar, k) + BEAT / 2, s0 = Math.floor(t * SR), f = midi(root);
@@ -162,6 +164,21 @@ for (let bar = GROOVE[0]; bar < GROOVE[1]; bar++) {
   }
   const d = Math.floor(BEAT * 0.75 * SR); // eco de corchea con puntillo, de lado a lado
   for (const [i, v] of echo) { put(i + d, v * 0.35, 0); put(i + 2 * d, 0, v * 0.2); }
+}
+
+// Melodía (si el trailer trae una): onda suave con un poco de vibrato y eco
+for (const [a, b] of M.leadBars ?? []) for (let bar = a; bar < b; bar++) {
+  if (quiet(bar)) continue;
+  for (const [n, beat, len] of M.lead[bar % M.lead.length]) {
+    const f = midi(n), s0 = Math.floor(bt(bar, beat) * SR), dur = len * BEAT * 0.95, d = Math.floor(BEAT * 0.75 * SR);
+    let p = 0;
+    for (let i = 0; i < SR * (dur + 0.12); i++) {
+      const x = i / SR; p = (p + (f * (1 + 0.004 * Math.sin(2 * Math.PI * 5.5 * x) * Math.min(1, x * 4))) / SR) % 1;
+      const env = Math.min(1, x * 120) * (x < dur ? 0.55 + 0.45 * Math.exp(-x * 6) : Math.max(0, 1 - (x - dur) / 0.12) * 0.55);
+      const v = (Math.sin(2 * Math.PI * p) + 0.35 * Math.sin(4 * Math.PI * p) + 0.18 * Math.sin(6 * Math.PI * p)) * env * 0.085;
+      put(s0 + i, v * 1.05, v * 0.95); put(s0 + i + d, v * 0.28, v * 0.12); put(s0 + i + 2 * d, v * 0.06, v * 0.16);
+    }
+  }
 }
 
 // Efectos de la historia

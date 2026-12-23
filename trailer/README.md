@@ -92,5 +92,30 @@ Datos reales de Goldpicuso:
 - Intentos por mapa: Hoshi Syoko [Collab Expert!], 14/5 (90.5 %) y 24/5 (93.6 %). Para que el plan los cuente, la toma
   pone el reloj de la página el 25/5/2026, arma un plan con fecha 13/5 y le pone ese mapa en la primera sesión.
 
+## Trailer de la actualización (0.7 → 0.9)
+
+- `osu-sensei-0.9-update-16x9.mp4` y `osu-sensei-0.9-update-vertical.mp4`, ~59 s, textos en inglés.
+- Escenas: gancho ("That one map you just can't pass"), título, Snipe (elegir mapa, tries, trofeo), Sesiones, entrar en calor,
+  nivel por habilidad, plan de práctica, aim y ritmo, favoritos y colecciones, seis cortes rápidos (mods, velocidad y, de la 0.7,
+  progreso, Antes → Ahora, mapas nuevos y teclas: usan las tomas de `rec07/`), la app en segundo plano y cierre.
+- Archivos propios: `timeline-09.js`, `record-09.mjs`, `grabar-09.sh` (graba en `rec09/`), `comp-09.html`. `music.mjs` ahora
+  acepta acordes, melodía y compases sin batería desde el timeline.
+
+```
+node ../tools/serve.js 5173          (en otra terminal: la web local)
+node record-09.mjs h setup           (una vez: tu perfil y los últimos 50 replays, en un navegador aparte)
+node record-09.mjs h setup2          (una vez: los 10 primeros tries del snipe)
+sh grabar-09.sh h                    (todas las tomas; o algunas: sh grabar-09.sh h aim favs)
+sh grabar-09.sh v
+CUT=09 node render.mjs h             (→ osu-sensei-0.9-update-16x9.mp4)
+CUT=09 node render.mjs v             (→ osu-sensei-0.9-update-vertical.mp4)
+```
+
+Datos reales de Goldpicuso:
+- Snipe: Thaehan – Insert Coin [Sonoda's Game Over], 11 partidas del 18/7 al 2/10/2026: de 84.9 % y 9 misses a 95.7 % y 0 (S).
+  El snipe se crea en la grabación con fecha de julio, para que cuente esas partidas.
+- Sesiones: 16/10/2026, 26 partidas en 146 minutos, con el aviso de descanso que da la página.
+- Aim y ritmo: Sewerslvt – Cyberia Lyr3 [expert], 23/12/2026. Los favoritos y las colecciones se arman en la grabación, de ejemplo.
+
 El logo y el nombre de osu! aparecen solo como referencia al juego; el final dice
 "fan-made project · not affiliated with osu! or ppy". Las portadas de los mapas son las que muestra la página.

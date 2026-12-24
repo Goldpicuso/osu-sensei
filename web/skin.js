@@ -23,13 +23,16 @@
   function wanted(name, numberPrefix) {
     if (name === 'skin.ini' || ELEMENTS.test(name)) return true;
     const m = name.match(/^(.*)-\d(@2x)?\.(png|jpg)$/i);
-    return !!m && m[1].toLowerCase() === numberPrefix.split('/').pop();
+    return !!m && m[1].toLowerCase() === numberPrefix;
   }
   async function iniNumberPrefix(blob) {
     if (!blob) return 'default';
     const f = parseIni(await blob.text()).Fonts || {};
-    return (f.HitCirclePrefix || 'default').replace(/\\/g, '/').toLowerCase();
+    return numbersAt(f.HitCirclePrefix);
   }
+  // Los números pueden estar en una subcarpeta: "fonts\\hitcircle\\default" → fonts/hitcircle/default
+  const slashes = (p) => p.replace(/[\\/]+/g, '/').replace(/^(\.?\/)+/, '').toLowerCase();
+  const numbersAt = (prefix) => slashes(prefix || 'default');
   async function pool(items, n, fn) {
     const q = [...items];
     await Promise.all(Array.from({ length: n }, async () => { while (q.length) await fn(q.shift()); }));
@@ -55,7 +58,7 @@
       for (let i = 1; i <= 8; i++) { const col = rgb(c[`Combo${i}`]); if (col) this.combo.push(col); }
       this.sliderBorder = rgb(c.SliderBorder);
       this.sliderTrack = rgb(c.SliderTrackOverride);
-      this.numberPrefix = (f.HitCirclePrefix || 'default').replace(/\\/g, '/').toLowerCase();
+      this.numberPrefix = numbersAt(f.HitCirclePrefix);
       this.numberOverlap = Number(f.HitCircleOverlap ?? -2);
       this.overlayAboveNumber = (g.HitCircleOverlayAboveNumber ?? g.HitCircleOverlayAboveNumer ?? '1') !== '0';
       this.cursorCentre = (g.CursorCentre ?? '1') !== '0';
@@ -128,8 +131,13 @@
     }
   }
 
-  // Nombre de archivo sin carpetas y en minúsculas (los skins se usan sin distinguir mayúsculas).
-  const base = (p) => p.split(/[\\/]/).pop().toLowerCase();
+  // Un .osk puede traer todo adentro de una carpeta: la raíz del skin es donde está el skin.ini.
+  // Devuelve cómo se llama cada archivo visto desde esa raíz, en minúsculas (los skins no distinguen mayúsculas).
+  function fromRoot(paths) {
+    const ini = paths.map(slashes).filter((p) => /(^|\/)skin\.ini$/.test(p)).sort((a, b) => a.split('/').length - b.split('/').length)[0];
+    const root = ini?.slice(0, -'skin.ini'.length);
+    return (p) => { const s = slashes(p); return root == null ? s.split('/').pop() : s.startsWith(root) ? s.slice(root.length) : ''; };
+  }
 
   // Se queda solo con lo que usa el visor (también pesa menos al guardarlo).
   async function prune(files) {
@@ -142,9 +150,8 @@
     const files = new Map();
     let name = 'Skin';
     for (const f of fileList) {
-      const rel = f.webkitRelativePath || f.name;
-      if (rel.split('/').length > 2) continue; // solo la raíz del skin
-      if (IMG.test(f.name) || /skin\.ini$/i.test(f.name)) files.set(base(f.name), f);
+      const rel = slashes((f.webkitRelativePath || f.name).replace(/^[^/]*\//, '')); // sin el nombre de la carpeta elegida
+      if (IMG.test(rel) || rel === 'skin.ini') files.set(rel, f);
       if (f.webkitRelativePath) name = f.webkitRelativePath.split('/')[0];
     }
     return new Skin(name, await prune(files)).init();
@@ -156,14 +163,17 @@
     // Primero el skin.ini (dice cómo se llaman los números) y después solo las imágenes que usa el visor, con un máximo:
     // un .osk de pocos KB puede ocupar cientos de MB al abrirlo.
     const files = new Map();
+    const names = [];
+    fflate.unzipSync(data, { filter: (f) => { names.push(f.name); return false; } });
+    const rel = fromRoot(names);
     let room = 150e6;
     const take = (ok) => {
       const unz = fflate.unzipSync(data, { filter: (f) => {
-        if (f.name.split('/').filter(Boolean).length > 2 || f.originalSize > 30e6 || f.originalSize > room || !ok(base(f.name))) return false;
+        if (f.originalSize > 30e6 || f.originalSize > room || !ok(rel(f.name))) return false;
         room -= f.originalSize;
         return true;
       } });
-      for (const [path, bytes] of Object.entries(unz)) files.set(base(path), new Blob([bytes]));
+      for (const [path, bytes] of Object.entries(unz)) files.set(rel(path), new Blob([bytes]));
     };
     take((n) => n === 'skin.ini');
     const prefix = await iniNumberPrefix(files.get('skin.ini'));
@@ -181,7 +191,7 @@
     const prefix = await iniNumberPrefix(files.get('skin.ini'));
     const need = list.files.filter((n) => n.toLowerCase() !== 'skin.ini' && wanted(n.toLowerCase(), prefix));
     await pool(need, 8, async (n) => {
-      const r = await fetch(baseUrl + encodeURIComponent(n));
+      const r = await fetch(baseUrl + n.split('/').map(encodeURIComponent).join('/'));
       if (r.ok) files.set(n.toLowerCase(), await r.blob());
     });
     return new Skin(list.name, files).init();

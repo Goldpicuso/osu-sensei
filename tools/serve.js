@@ -166,12 +166,16 @@ async function handleApi(req, res, parts, url) {
     const dir = join(SKINS, decodeURIComponent(arg));
     if (!inside(SKINS, dir) || arg.includes('..')) return res.writeHead(403).end();
     if (parts.length === 2) {
-      const files = (await readdir(dir, { withFileTypes: true })).filter((f) => f.isFile()).map((f) => f.name);
+      // como skin_files() de main.rs: la raíz, más los números de las subcarpetas (hasta 3 niveles)
+      const list = async (d, pre, deep) => (await Promise.all((await readdir(d, { withFileTypes: true })).map((f) =>
+        f.isDirectory() && deep < 3 ? list(join(d, f.name), `${pre}${f.name}/`, deep + 1)
+          : f.isFile() && (!deep || /-\d(@2x)?\.(png|jpg)$/i.test(f.name)) ? [pre + f.name] : []))).flat();
+      const files = await list(dir, '', 0);
       return json(res, { name: decodeURIComponent(arg), files });
     }
-    const file = decodeURIComponent(parts[2]);
-    if (file.includes('..') || file.includes('/') || file.includes('\\')) return res.writeHead(403).end();
-    return sendFile(req, res, join(dir, file), 'max-age=3600');
+    const path = parts.slice(2).map(decodeURIComponent);
+    if (path.some((p) => !p || p.includes('..') || /[\\/:]/.test(p))) return res.writeHead(403).end();
+    return sendFile(req, res, join(dir, ...path), 'max-age=3600');
   }
   if (what === 'plays') {
     // Lo mismo que "plays" de la app (src-tauri/src/main.rs): el encabezado de cada partida posterior a ?since=ms

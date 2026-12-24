@@ -404,6 +404,26 @@ fn goes_up(p: &Path) -> bool {
     p.components().any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
+/// Los archivos de un skin, más los números que estén en subcarpetas ("fonts/hitcircle/default-1.png"), hasta 3 niveles.
+fn skin_files(dir: &Path) -> Vec<String> {
+    let (mut out, mut dirs) = (Vec::new(), vec![(dir.to_path_buf(), String::new(), 0)]);
+    while let Some((d, pre, depth)) = dirs.pop() {
+        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            let (Ok(t), n) = (e.file_type(), e.file_name().to_string_lossy().into_owned()) else { continue };
+            if t.is_dir() && depth < 3 { dirs.push((e.path(), format!("{pre}{n}/"), depth + 1)); }
+            if t.is_file() && (depth == 0 || is_number_img(&n)) { out.push(format!("{pre}{n}")); }
+        }
+    }
+    out
+}
+/// "algo-7.png" o "algo-7@2x.png"
+fn is_number_img(n: &str) -> bool {
+    let n = n.to_lowercase();
+    let Some(s) = n.strip_suffix(".png").or_else(|| n.strip_suffix(".jpg")) else { return false };
+    let b = s.strip_suffix("@2x").unwrap_or(s).as_bytes();
+    b.len() > 2 && b[b.len() - 1].is_ascii_digit() && b[b.len() - 2] == b'-'
+}
+
 // Replays exportados (F2 en stable, "exportar" en lazer) y bajados de otros jugadores.
 fn export_dirs() -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = osu_dir().iter().map(|o| o.join("Replays")).collect();
@@ -699,12 +719,10 @@ fn api(app: &AppHandle, req: &Request<Vec<u8>>, parts: &[String], query: &str) -
             let dir = skins.join(arg);
             match parts.get(2) {
                 None => {
-                    let files: Vec<String> = fs::read_dir(&dir).into_iter().flatten().flatten()
-                        .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
-                        .map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+                    let files = skin_files(&dir);
                     json_res(200, json!({ "name": arg, "files": files }))
                 }
-                Some(f) if safe_name(f) => send_file(req, &dir.join(f), "max-age=3600"),
+                Some(_) if parts[2..].iter().all(|p| safe_name(p)) => send_file(req, &parts[2..].iter().fold(dir, |d, p| d.join(p)), "max-age=3600"),
                 _ => empty(403),
             }
         }
@@ -1010,6 +1028,17 @@ mod tests {
 #[cfg(test)]
 mod tests_archivos {
     use super::*;
+
+    #[test]
+    fn numeros_del_skin_en_subcarpetas() {
+        let d = std::env::temp_dir().join(format!("sensei-skin-{}", std::process::id()));
+        fs::create_dir_all(d.join("Fonts/hit")).unwrap();
+        for f in ["skin.ini", "cursor.png", "Fonts/hit/default-1@2x.png", "Fonts/hit/otra.png"] { fs::write(d.join(f), "x").unwrap(); }
+        let mut v = skin_files(&d);
+        v.sort();
+        let _ = fs::remove_dir_all(&d);
+        assert_eq!(v, ["Fonts/hit/default-1@2x.png", "cursor.png", "skin.ini"]);
+    }
 
     #[test]
     fn el_login_solo_acepta_su_codigo() {

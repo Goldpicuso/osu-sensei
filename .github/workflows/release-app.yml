@@ -83,6 +83,8 @@ jobs:
           # Para el sonido (escuchar mapas, visor de replays): se meten adentro del AppImage (bundleMediaFramework en tauri.conf.json).
           # (sin los paquetes -dev de gstreamer: en Ubuntu 22.04 de GitHub chocan con libunwind y apt falla)
           sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
+          # Plugin de sonido MIDI que no usamos: mete una libreadline vieja en el AppImage y en Arch la app no vuelve a abrirse al actualizar.
+          sudo rm -f /usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstfluidsynthmidi.so
 
       - uses: actions/setup-node@v5
         with:

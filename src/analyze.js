@@ -6,6 +6,7 @@ import {
 import { lazerRate } from './replayExtra.js';
 
 const MOD = { EZ: 2, HR: 16, DT: 64, HT: 256, NC: 512 };
+const ODD_MODS = new Set(['MR', 'DA', 'RD', 'TP', 'TR', 'WG', 'MG', 'RP', 'WU', 'WD', 'AS', 'RX', 'AP']);
 const ruleset = new StandardRuleset();
 
 // ---------- replay: cursor y teclas ----------
@@ -268,6 +269,13 @@ export function analyze(score, beatmap, replayInfo = {}) {
   const raw = info.rawMods;
   const extra = replayInfo.extra ?? null;
   const classic = (extra?.mods ?? []).some((m) => m.acronym === 'CL');
+  // Mods que mueven las notas, cambian la dificultad a mano, varían la velocidad o juegan solos: el replay no coincide
+  // con el mapa que tenemos y saldría lleno de misses que no fueron.
+  const bad = extra?.mods?.length ? extra.mods.map((m) => String(m.acronym)).filter((a) => ODD_MODS.has(a)) : [raw & 128 && 'RX', raw & 8192 && 'AP'].filter(Boolean);
+  if (bad.length) {
+    const tpl = 'Este replay usa {m}. Ese mod cambia el mapa o la forma de jugar y todavía no lo puedo analizar bien: no lo sumo a tu historial.', m = bad.join(' + ');
+    throw Object.assign(new Error(tpl.replace('{m}', m)), { tr: [tpl, { m }] });
+  }
   const client = replayInfo.isLazer ? (classic ? 'lazer (Classic)' : 'lazer') : 'stable';
   const lazerRules = replayInfo.isLazer && !classic;
   const rate = replayInfo.isLazer ? lazerRate(extra, raw) : raw & (MOD.DT | MOD.NC) ? 1.5 : raw & MOD.HT ? 0.75 : 1;

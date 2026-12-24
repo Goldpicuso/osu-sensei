@@ -217,7 +217,8 @@ fn cache_file() -> PathBuf {
 /// Paso 1: Songs. Lo de lazer se toma de lo guardado y, si hace falta, se revisa después en segundo plano.
 fn rebuild(force: bool) {
     let mut g = BUILD.lock().unwrap();
-    if !force && INDEX.read().unwrap().is_some() { return; }
+    // Si mientras esperaba otro ya lo rehízo, alcanza con ese.
+    if INDEX.read().unwrap().as_ref().is_some_and(|i| !force || i.built.elapsed() < Duration::from_secs(20)) { return; }
     let old: Files = g.take().unwrap_or_else(|| fs::read_to_string(cache_file()).ok()
         .and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default());
     let lz = lazer_dir("files");
@@ -263,7 +264,7 @@ fn lookup(md5: &str) -> Option<PathBuf> {
     if INDEX.read().unwrap().is_none() { rebuild(false); }
     let (hit, age) = {
         let g = INDEX.read().unwrap();
-        let i = g.as_ref().unwrap();
+        let Some(i) = g.as_ref() else { return None }; // justo se cambió la carpeta de osu!
         (i.by_md5.get(md5).cloned(), i.built.elapsed())
     };
     if hit.is_some() || md5.is_empty() || age < Duration::from_secs(20) { return hit; }
@@ -306,8 +307,18 @@ fn mime(p: &Path) -> &'static str {
     }
 }
 
+const MAX_FILE: u64 = 300 * 1024 * 1024;
+
+/// Un archivo que nombra un mapa, solo si de verdad está adentro de la carpeta de ese mapa.
+fn inside(dir: &Path, name: &str) -> Option<PathBuf> {
+    let (d, p) = (dir.canonicalize().ok()?, dir.join(name).canonicalize().ok()?);
+    p.starts_with(&d).then_some(p)
+}
+
 /// Manda un archivo, con pedidos por partes (el visor los usa para adelantar el audio).
 fn send_file(req: &Request<Vec<u8>>, p: &Path, cache: &str) -> Res {
+    // Solo archivos normales y de tamaño razonable: algo como /dev/zero no termina nunca y llena la memoria.
+    if !fs::metadata(p).map(|m| m.is_file() && m.len() <= MAX_FILE).unwrap_or(false) { return empty(404) }
     let Ok(body) = fs::read(p) else { return empty(404) };
     let len = body.len();
     let range = req.headers().get("range").and_then(|v| v.to_str().ok()).and_then(|r| r.strip_prefix("bytes="))
@@ -385,8 +396,12 @@ fn unhex(s: &str) -> Option<String> {
     let bytes: Option<Vec<u8>> = (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect();
     String::from_utf8(bytes?).ok()
 }
+// Un solo nombre, sin salir de la carpeta. Los puntos suspensivos ("Mapa... [Hard]") valen; ".." solo, no.
 fn safe_name(s: &str) -> bool {
-    !s.is_empty() && !s.contains("..") && !s.contains('/') && !s.contains('\\')
+    !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\']) && !(cfg!(windows) && s.contains(':'))
+}
+fn goes_up(p: &Path) -> bool {
+    p.components().any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
 // Replays exportados (F2 en stable, "exportar" en lazer) y bajados de otros jugadores.
@@ -587,6 +602,8 @@ mod background {
 fn api(app: &AppHandle, req: &Request<Vec<u8>>, parts: &[String], query: &str) -> Res {
     let what = parts.first().map(String::as_str).unwrap_or("");
     let arg = parts.get(1).map(String::as_str).unwrap_or("");
+    // Lo que hace algo (bajar, abrir, actualizar…) solo por POST: una imagen o un link metidos en la página no alcanzan.
+    if ["window", "applogin", "download", "open", "pickosu", "savedata", "update-install"].contains(&what) && req.method() != "POST" { return empty(405); }
     match what {
         "status" => {
             // try_lock: mientras se arma el índice no hay que esperar
@@ -644,7 +661,7 @@ fn api(app: &AppHandle, req: &Request<Vec<u8>>, parts: &[String], query: &str) -
             let text = String::from_utf8_lossy(&fs::read(&p).unwrap_or_default()).into_owned();
             let name = text.lines().find_map(|l| l.strip_prefix("AudioFilename:")).map(|s| s.trim().to_string());
             match (name, p.parent()) {
-                (Some(n), Some(dir)) if !n.contains("..") => send_file(req, &dir.join(n), "no-store"),
+                (Some(n), Some(dir)) => inside(dir, &n).map_or_else(|| empty(404), |f| send_file(req, &f, "no-store")),
                 _ => empty(404),
             }
         }
@@ -665,7 +682,7 @@ fn api(app: &AppHandle, req: &Request<Vec<u8>>, parts: &[String], query: &str) -
         "replay" => {
             let Some(p) = unhex(arg).map(PathBuf::from) else { return empty(400) };
             let ok = p.extension().map(|e| e.eq_ignore_ascii_case("osr")).unwrap_or(false)
-                && !p.to_string_lossy().contains("..")
+                && !goes_up(&p)
                 && replay_dirs().iter().any(|d| p.starts_with(d));
             if ok { send_file(req, &p, "no-store") } else { empty(403) }
         }
@@ -705,7 +722,7 @@ fn api(app: &AppHandle, req: &Request<Vec<u8>>, parts: &[String], query: &str) -
 const LOGIN_PAGE: &str = r#"<!doctype html><meta charset="utf-8"><title>osu!sensei</title>
 <body style="background:#131118;color:#ece8f4;font:600 20px system-ui;display:grid;place-items:center;height:100vh;margin:0">
 <div id="m">Un momento…</div>
-<script>fetch('/done?h=' + encodeURIComponent(location.hash)).then(function () {
+<script>fetch('/done' + location.search + '&h=' + encodeURIComponent(location.hash)).then(function () {
   document.getElementById('m').textContent = location.hash.indexOf('login=') >= 0
     ? '¡Listo! Ya podés cerrar esta pestaña y volver a osu!sensei.' : 'No se pudo iniciar sesión. Volvé a osu!sensei y probá de nuevo.';
 });</script>"#;
@@ -714,40 +731,64 @@ fn pct_encode(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
+/// Un número al azar (la semilla de RandomState la da el sistema).
+fn random() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new().build_hasher().finish()
+}
+
 fn app_login(app: AppHandle) -> Result<(), String> {
-    use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpListener;
-    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let url = format!("{API}/api/login?return={}", pct_encode(&format!("http://127.0.0.1:{port}/")));
+    // Un código al azar en la dirección de vuelta: otra página no puede contestar en lugar de osu!.
+    let key = format!("{:016x}{:016x}", random(), random());
+    let url = format!("{API}/api/login?return={}", pct_encode(&format!("http://127.0.0.1:{port}/?k={key}")));
     open_out(&app, &url)?;
+    // Espera 10 minutos como mucho, y solo el último intento: si cancelás y probás de nuevo, el anterior se cierra.
+    static TRY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mine = TRY.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let start = Instant::now();
     std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            let mut line = String::new();
-            let _ = BufReader::new(&stream).read_line(&mut line);
-            let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
-            let reply = |stream: &mut std::net::TcpStream, code: &str, ctype: &str, body: &str| {
-                let _ = write!(stream, "HTTP/1.1 {code}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-            };
-            if let Some(h) = path.strip_prefix("/done?h=") {
-                reply(&mut stream, "200 OK", "text/plain", "ok");
-                // solo lo que manda el Worker: #/perfil?login=<base64url> o #login-error
-                let hash: String = pct_decode(h).chars().filter(|c| c.is_ascii_alphanumeric() || "#/?=_-".contains(*c)).collect();
-                if let Some(w) = app.get_webview_window("main") {
-                    let t = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-                    let _ = w.eval(format!("location.replace('/?l={t}' + {})", serde_json::to_string(&hash).unwrap()));
-                    let _ = w.unminimize();
-                    let _ = w.set_focus();
-                }
-                break;
-            } else if path == "/" || path.starts_with("/?") {
-                reply(&mut stream, "200 OK", "text/html; charset=utf-8", LOGIN_PAGE);
-            } else {
-                reply(&mut stream, "404 Not Found", "text/plain", "");
-            }
+        let wait = || start.elapsed() < Duration::from_secs(600) && TRY.load(std::sync::atomic::Ordering::SeqCst) == mine;
+        let Some(hash) = login_wait(&listener, &key, wait) else { return };
+        if let Some(w) = app.get_webview_window("main") {
+            let t = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+            let _ = w.eval(format!("location.replace('/?l={t}' + {})", serde_json::to_string(&hash).unwrap()));
+            let _ = w.unminimize();
+            let _ = w.set_focus();
         }
     });
     Ok(())
+}
+
+/// Atiende la vuelta del inicio de sesión hasta que llega la respuesta con el código de este intento.
+fn login_wait(listener: &std::net::TcpListener, key: &str, wait: impl Fn() -> bool) -> Option<String> {
+    use std::io::{BufRead, BufReader, Write};
+    let (home, done) = (format!("/?k={key}"), format!("/done?k={key}&h="));
+    while wait() {
+        let Ok((mut stream, _)) = listener.accept() else { std::thread::sleep(Duration::from_millis(100)); continue };
+        // Quien se conecta y no manda nada no puede dejar esperando a los demás.
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+        let mut line = String::new();
+        let _ = BufReader::new(std::io::Read::take(&stream, 16384)).read_line(&mut line);
+        let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+        let reply = |stream: &mut std::net::TcpStream, code: &str, ctype: &str, body: &str| {
+            let _ = write!(stream, "HTTP/1.1 {code}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        };
+        if let Some(h) = path.strip_prefix(done.as_str()) {
+            reply(&mut stream, "200 OK", "text/plain", "ok");
+            // solo lo que manda el Worker: #/perfil?login=<base64url> o #login-error
+            return Some(pct_decode(h).chars().filter(|c| c.is_ascii_alphanumeric() || "#/?=_-".contains(*c)).collect());
+        } else if path == home {
+            reply(&mut stream, "200 OK", "text/html; charset=utf-8", LOGIN_PAGE);
+        } else {
+            reply(&mut stream, "404 Not Found", "text/plain", "");
+        }
+    }
+    None
 }
 
 // ---------- descargas: bajar el .osz y pasárselo a osu! para que lo importe ----------
@@ -771,7 +812,7 @@ fn download(app: &AppHandle, set: &str) -> Res {
         .map(|d| fs::copy(&file, d.join(format!("{set}.osz"))).is_ok()).unwrap_or(false);
     // Si no, se abre con el programa que tenga la compu para .osz (por ejemplo lazer).
     let opened = stable || open_out(app, &file.to_string_lossy()).is_ok();
-    if opened { json_res(200, json!({ "ok": true })) } else {
+    if opened { json_res(200, json!({ "ok": true, "copied": cfg!(not(windows)) && stable })) } else {
         let _ = app.opener().reveal_item_in_dir(&file);
         json_res(200, json!({ "ok": false, "error": "Lo bajé, pero no pude abrir osu!: te muestro el archivo." }))
     }
@@ -844,7 +885,9 @@ fn maps_db(name: &str) -> Res {
     let t = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     if let Ok((200, _, body)) = fetch(&format!("{SITE}/data/{name}?t={t}")) {
         if body.starts_with(b"{") {
-            let _ = fs::write(&copy, &body);
+            // Con otro nombre y se renombra al final: si la app se cierra justo ahí, queda la copia anterior entera.
+            let tmp = ctx().data.join(format!("{name}.nuevo"));
+            if fs::write(&tmp, &body).is_ok() { let _ = fs::rename(&tmp, &copy); }
             return res(200, "application/json", "no-store", body);
         }
     }
@@ -881,6 +924,7 @@ fn handle(app: &AppHandle, req: &Request<Vec<u8>>) -> Res {
 
 // Desde la ventana: en otro hilo, para no congelarla mientras se abre el navegador.
 fn open_later(app: &AppHandle, url: &str) {
+    if !["https:", "http:", "osu:", "mailto:"].iter().any(|s| url.starts_with(s)) { return; }
     let (app, url) = (app.clone(), url.to_string());
     std::thread::spawn(move || { let _ = open_out(&app, &url); });
 }
@@ -960,5 +1004,47 @@ mod tests {
         assert_eq!(without_appdir("/tmp/.mount_osu1/usr/lib:", d), None);
         assert_eq!(without_appdir("/tmp/.mount_osu12/lib", d).as_deref(), Some("/tmp/.mount_osu12/lib"));
         assert_eq!(without_appdir("a::b", d).as_deref(), Some("a::b"));
+    }
+}
+
+#[cfg(test)]
+mod tests_archivos {
+    use super::*;
+
+    #[test]
+    fn el_login_solo_acepta_su_codigo() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = l.local_addr().unwrap();
+        l.set_nonblocking(true).unwrap();
+        let t = Instant::now();
+        let h = std::thread::spawn(move || login_wait(&l, "abc", || t.elapsed() < Duration::from_secs(15)));
+        let ask = |p: &str| { let mut s = std::net::TcpStream::connect(at).unwrap(); write!(s, "GET {p} HTTP/1.1\r\n\r\n").unwrap(); let mut o = String::new(); let _ = s.read_to_string(&mut o); o };
+        let _mudo = std::net::TcpStream::connect(at).unwrap(); // se conecta y no manda nada
+        assert!(ask("/done?h=%23%2Fperfil%3Flogin%3Dmalo").contains("404"));
+        assert!(ask("/done?k=otro&h=%23x").contains("404"));
+        assert!(ask("/?k=abc").contains("Un momento"));
+        assert!(ask("/done?k=abc&h=%23%2Fperfil%3Flogin%3Dbien").contains("200 OK"));
+        assert_eq!(h.join().unwrap().as_deref(), Some("#/perfil?login=bien"));
+        assert!(t.elapsed() < Duration::from_secs(10));
+    }
+    #[test]
+    fn nombres_con_puntos() {
+        assert!(safe_name("Artista - Mapa... [Hard].osr") && safe_name("..skin"));
+        assert!(!safe_name("..") && !safe_name("a/../b") && !safe_name("..\\b") && !safe_name(""));
+        assert!(!goes_up(Path::new("Replays/Mapa... (2026).osr")) && goes_up(Path::new("Replays/../secreto.osr")));
+    }
+    #[test]
+    fn la_cancion_no_sale_de_la_carpeta() {
+        let base = std::env::temp_dir().join(format!("osu-sensei-test-{}", std::process::id()));
+        let dir = base.join("mapa");
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        for f in ["mapa/a...b.mp3", "mapa/sub/c.mp3", "afuera.mp3"] { fs::write(base.join(f), b"x").unwrap(); }
+        assert!(inside(&dir, "a...b.mp3").is_some() && inside(&dir, "sub/c.mp3").is_some());
+        assert!(inside(&dir, "../afuera.mp3").is_none() && inside(&dir, &base.join("afuera.mp3").to_string_lossy()).is_none());
+        let req = Request::builder().body(vec![]).unwrap();
+        assert_eq!(send_file(&req, &dir.join("a...b.mp3"), "no-store").status(), 200);
+        assert_eq!(send_file(&req, &dir.join("sub"), "no-store").status(), 404); // una carpeta no es un archivo
+        fs::remove_dir_all(&base).unwrap();
     }
 }

@@ -28,11 +28,11 @@
         this.audio.volume = 0.35;
         this.audio.preservesPitch = true;
       }
+      this.loop = this.loop.bind(this);
+      this.raf = null;
       this._resize = () => this.resize();
       window.addEventListener('resize', this._resize);
-      this.resize();
-      this.loop = this.loop.bind(this);
-      requestAnimationFrame(this.loop);
+      this.resize(); // pide el primer cuadro
     }
 
     // ---------- reloj ----------
@@ -48,8 +48,9 @@
       if (this.audio) {
         this.audio.currentTime = Math.max(0, this.time / 1000);
         this.audio.playbackRate = this.speed * this.d.rate;
-        this.audio.play().catch(() => {});
+        this.startAudio();
       }
+      this.kick();
       this.opts.onState?.(true);
     }
     pause() {
@@ -57,6 +58,7 @@
       this.time = this.now();
       this.playing = false;
       this.audio?.pause();
+      this.kick();
       this.opts.onState?.(false);
     }
     toggle() { this.playing ? this.pause() : this.play(); }
@@ -65,6 +67,7 @@
       if (was) this.pause();
       this.time = Math.max(this.start, Math.min(this.endT, ms));
       if (was) this.play();
+      this.kick();
     }
     setSpeed(s) {
       const was = this.playing;
@@ -85,11 +88,36 @@
         this.time = t; this.t0 = performance.now();
         this.audio.currentTime = Math.max(0, t / 1000);
         this.audio.playbackRate = this.speed * this.d.rate;
-        this.audio.play().catch(() => {});
+        this.startAudio();
       }
     }
+    // Pausar enseguida corta el play (AbortError) y el navegador puede pedir un clic antes: eso no es una falla.
+    startAudio() {
+      const a = this.audio;
+      a.play().catch((e) => { if (a === this.audio && !this.dead && !/AbortError|NotAllowedError/.test(e.name)) this.opts.onAudioError?.(e); });
+    }
     // skin: objeto de OsuSkin (o null para el aspecto por defecto). skinColors: usar los colores de combo del skin.
-    setSkin(skin, skinColors = true) { this.skin = skin; this.skinColors = skinColors; }
+    setSkin(skin, skinColors = true) { this.skin = skin; this.skinColors = skinColors; this.kick(); }
+    // Fondo del mapa: se oscurece y se desenfoca una sola vez (acá y si cambia el tamaño) y después solo se copia.
+    // Con un filtro de CSS, en Linux se volvía a calcular en cada cuadro.
+    setBackground(src) {
+      const im = new Image();
+      im.onload = () => { if (this.dead) return; this.bgImg = im; this.paintBg(); this.kick(); };
+      im.src = src;
+    }
+    paintBg() {
+      const im = this.bgImg;
+      if (!im) return;
+      const w = this.c.width, h = this.c.height, small = document.createElement('canvas'), out = this.bg = document.createElement('canvas');
+      small.width = 260; small.height = 195; // achicar y agrandar = desenfoque
+      const k = Math.max(260 / im.width, 195 / im.height) * 1.03, iw = im.width * k, ih = im.height * k;
+      small.getContext('2d').drawImage(im, (260 - iw) / 2, (195 - ih) / 2, iw, ih);
+      out.width = w; out.height = h;
+      const x = out.getContext('2d');
+      x.imageSmoothingQuality = 'high';
+      x.drawImage(small, 0, 0, w, h);
+      x.fillStyle = 'rgba(0,0,0,.82)'; x.fillRect(0, 0, w, h);
+    }
 
     // Dibuja una imagen del skin centrada. mult: escala extra; en "unidades 1x" de osu! (640x480).
     img(e, x, y, px1x, mult = 1, alpha = 1, rot = 0) {
@@ -108,6 +136,8 @@
       this.c.width = Math.round(w * dpr);
       this.c.height = Math.round(w * 0.75 * dpr);
       this.scale = this.c.width / W;
+      this.paintBg();
+      this.kick();
     }
     destroy() {
       this.dead = true;
@@ -115,20 +145,24 @@
       if (this.audio) this.audio.src = '';
       window.removeEventListener('resize', this._resize);
     }
+    // Pide un cuadro. Mientras se reproduce se piden solos; en pausa, solo cuando algo cambia.
+    kick() { this.raf ??= requestAnimationFrame(this.loop); }
     loop() {
+      this.raf = null;
       if (this.dead) return;
       const t = this.now();
       if (this.playing && t >= this.endT) { this.pause(); this.time = this.endT; }
       this.draw(t);
       this.opts.onTime?.(t);
-      requestAnimationFrame(this.loop);
+      this.onDraw?.(t);
+      if (this.playing) this.kick();
     }
     px(x) { return (OX + x) * this.scale; }
     py(y) { return (OY + y) * this.scale; }
 
     draw(t) {
       const ctx = this.ctx, s = this.scale, r = this.r * s;
-      ctx.clearRect(0, 0, this.c.width, this.c.height);
+      if (this.bg) ctx.drawImage(this.bg, 0, 0); else ctx.clearRect(0, 0, this.c.width, this.c.height);
       // borde del área de juego
       ctx.strokeStyle = '#ffffff12'; ctx.lineWidth = 1;
       ctx.strokeRect(this.px(0), this.py(0), 512 * s, 384 * s);

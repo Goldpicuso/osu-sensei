@@ -52,7 +52,8 @@ export function lazerRate(extra, rawMods) {
     const a = (m.acronym || '').toUpperCase();
     if (['DT', 'NC', 'HT', 'DC'].includes(a)) {
       const s = m.settings?.speed_change;
-      if (s) return s;
+      // El juego deja de 0.5x a 2x: fuera de eso el archivo está tocado (y una velocidad casi cero cuelga el análisis).
+      if (s != null) { if (!(s >= 0.5 && s <= 2)) throw new Error('El archivo está dañado o no es un replay de osu!.'); return s; }
       return a === 'DT' || a === 'NC' ? 1.5 : 0.75;
     }
   }

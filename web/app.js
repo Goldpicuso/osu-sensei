@@ -43,11 +43,12 @@
     el.textContent = msg; el.classList.add('on');
     clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('on'), ms);
   }
+  const POST = { method: 'POST' }; // para lo que hace algo en la app (ver api() en main.rs)
   // App de escritorio: los ⬇ .osz se bajan acá y se le pasan a osu!, que los importa solo.
   async function desktopDownload(setId) {
     notify(t('Bajando el mapa…'), 60000);
-    const r = await fetch(apiUrl(`download/${setId}`)).then((x) => x.json()).catch(() => ({ error: t('No hay conexión.') }));
-    notify(r.ok ? t('✓ Listo: osu! lo está importando') : err(r.error) || t('No se pudo bajar el mapa.'), 5000);
+    const r = await fetch(apiUrl(`download/${setId}`), POST).then((x) => x.json()).catch(() => ({ error: t('No hay conexión.') }));
+    notify(r.copied ? t('✓ Copiado a tu carpeta Songs: si osu! está abierto, apretá F5 en la lista de mapas') : r.ok ? t('✓ Listo: osu! lo está importando') : err(r.error) || t('No se pudo bajar el mapa.'), 5000);
     return !!r.ok;
   }
   document.addEventListener('click', (e) => {
@@ -61,7 +62,7 @@
     const a = e.target.closest('a[href^="http"]');
     if (!a || !state.desktop || e.defaultPrevented) return;
     e.preventDefault();
-    fetch(apiUrl(`open?url=${encodeURIComponent(a.href)}`)).then((r) => r.json())
+    fetch(apiUrl(`open?url=${encodeURIComponent(a.href)}`), POST).then((r) => r.json())
       .then((r) => { if (!r.ok) notify(err(r.error) || t('No se pudo abrir el link.')); })
       .catch(() => notify(t('No se pudo abrir el link.')));
   }, true);
@@ -564,7 +565,10 @@
     $('#dropzone').classList.remove('over');
     if (e.target.closest('.stage')) return; // los .osk sobre el visor los maneja el visor
     const f = [...e.dataTransfer.files].find((x) => /\.osr$/i.test(x.name));
-    if (!f) return;
+    if (!f) {
+      if (e.dataTransfer.files.length && !e.defaultPrevented) { e.preventDefault(); notify(t('Ese archivo no es un replay: soltá un .osr.')); }
+      return;
+    }
     e.preventDefault();
     openReplay(await f.arrayBuffer(), f.name);
   });
@@ -585,12 +589,14 @@
   }
 
   async function readAndAnalyze(bytes) {
-    const rep = await L.readReplay(bytes);
+    const say = (e) => { throw new Error(e.tr ? tr(e.tr) : t(e.message)); };
+    const rep = await L.readReplay(bytes).catch(say);
     if (rep.ruleset !== 0) throw new Error(t('Por ahora solo se pueden analizar replays de osu!standard.'));
     if (!rep.score.replay?.frames?.length) throw new Error(t('Este replay no tiene datos del cursor (pasa con scores bajados sin replay).'));
     const bm = await getBeatmap(rep.md5).catch((e) => { throw new Error(state.online ? e.message : t('no hay conexión con el servidor')); });
     await tick();
-    const r = L.analyzeReplay(rep, bm.osu);
+    let r;
+    try { r = L.analyzeReplay(rep, bm.osu); } catch (e) { say(e); }
     if (!r.analysis.map.setId && bm.setId) r.analysis.map.setId = bm.setId;
     rep.raw = bytes; // el archivo tal cual: si es un try de un snipe, se guarda para poder volver a verlo
     return { rep, bm, ...r };
@@ -1018,7 +1024,7 @@
         <div class="badges">${modTag(m) ? `<span class="tag mods" title="${esc(t('Estrellas, BPM, AR, OD y CS con {m}', { m: modTag(m) }))}">${modTag(m)}</span>` : ''}${starBadge(m.stars)}${statusTag(m)}${m.owned ? `<span class="tag owned">${t('✓ LO TENÉS')}</span>` : ''}</div>
       </div>
       <div class="mid">
-        ${score != null ? `<div class="fit">${Math.round(score)}% ${label}</div>` : ''}
+        ${score != null ? `<div class="fit">${Math.round(score)}% ${esc(label)}</div>` : ''}
         <div class="by">${t('mapeado por <b>{x}</b>', { x: esc(m.creator) })}</div>
         <div class="by">${mmss(m.length)} · ${Math.round(m.bpm)} BPM</div>
         ${note ? `<div class="voted">${esc(note)}</div>` : ''}
@@ -1705,7 +1711,7 @@
   // ---------- sesiones: cuándo jugás, cómo rendís y cuándo conviene cortar ----------
   // Partidas guardadas: [fecha, md5, precisión, misses, mods, fail, % del mapa, estrellas sin mods]. Salen de tu carpeta de osu!
   // (app: las terminadas) y de osu! (últimas 24 h, con fails; por eso se van juntando acá).
-  const PL_KEY = 'osu-coach-plays', PL_MAX = 3000, SES_OFF = 'osu-coach-seswarn-off';
+  const PL_KEY = 'osu-coach-plays', PL_MAX = 3000, SES_OFF = 'osu-coach-seswarn-off', SES_TIP = 'osu-coach-sestip';
   let plays = null, plVer = 0, plBusy = null, sesMemo = null, sesShown = 10, sesWarned = 0, recentAt = 0;
   const playsLoad = () => (plays ??= (() => { try { const p = JSON.parse(localStorage.getItem(PL_KEY) || '[]'); return Array.isArray(p) ? p : []; } catch { return []; } })());
   // La misma partida puede venir de los dos lados con unos segundos de diferencia.
@@ -1715,7 +1721,7 @@
     for (const p of all) { const v = by.get(p[1]); if (v) v.push(p); else by.set(p[1], [p]); }
     for (const p of rows) {
       const v = by.get(p[1]) ?? [];
-      if (!p[0] || v.some((q) => samePlay(p, q))) continue;
+      if (!p[0] || !/^[0-9a-f]{32}$/i.test(p[1]) || v.some((q) => samePlay(p, q))) continue;
       v.push(p); by.set(p[1], v); all.push(p); fresh.push(p);
     }
     if (!fresh.length) return fresh;
@@ -1732,6 +1738,7 @@
   function syncPlays(every = 6e4) {
     return (plBusy ??= (async () => {
       const got = [];
+      let upTo = 0;
       if (state.local) {
         const have = playsLoad(), from = Number(localStorage.getItem('osu-coach-plays-at')) || 0;
         const { plays: rows = [] } = await fetch(apiUrl(`plays?since=${have.length ? from : 0}`)).then((r) => r.json()).catch(() => ({}));
@@ -1741,7 +1748,7 @@
         const who = (myName() ?? Object.entries(n).sort((a, b) => b[1] - a[1])[0]?.[0] ?? '').toLowerCase();
         got.push(...rows.filter((r) => r[2].toLowerCase() === who && r[3] + r[4] + r[5] + r[6] > 0).map(([d, md5, , a, b, c, x, mods]) =>
           [d, md5, Math.round((1e4 * (6 * a + 2 * b + c)) / (6 * (a + b + c + x))) / 100, x, BITS.filter(([k]) => mods & k).map(([, m]) => m).join(''), 0, 100, null]));
-        if (rows.length) localStorage.setItem('osu-coach-plays-at', String(Math.max(...rows.map((r) => r[0]))));
+        if (rows.length) upTo = Math.max(...rows.map((r) => r[0]));
       }
       const id = me?.id ?? card?.user?.id ?? myName();
       if (id && Date.now() - recentAt > every) {
@@ -1755,7 +1762,9 @@
           got.push(...j.plays.map((p) => [p[0] + skew, ...p.slice(1)]));
         }
       }
-      return addPlays(got);
+      const fresh = addPlays(got);
+      if (upTo) localStorage.setItem('osu-coach-plays-at', String(upTo)); // recién ahora: si se cierra antes, se vuelven a leer
+      return fresh;
     })().finally(() => { plBusy = null; }));
   }
   // Los fails que osu! registró en un mapa que estás snipeando suman como try (sin análisis: para eso hace falta el replay).
@@ -1852,7 +1861,7 @@
     const h = p.f ? 50 : p.r == null ? 4 : Math.max(5, (Math.min(6, Math.abs(p.r)) / 6) * 50), up = !p.f && p.r > 0;
     const tip = `${new Date(p.d).toLocaleTimeString(window.I18N.lang, { hour: '2-digit', minute: '2-digit' })} · ${sesTitle(p)}${p.st ? ` ★${f1(p.st)}` : ''}${p.mods ? ` ${p.mods}` : ''} · ${p.f ? t('fail al {p}%', { p: p.p }) : `${f1(p.acc)}% · ${p.mi}✕`}${p.r == null ? '' : ` · ${sesPts(p.r)}`}`;
     const go = state.local || sesTry(p.d, p.md5, p.mi), el = go ? 'button' : 'i';
-    return `<${el}${go ? ` type="button" data-sesplay="${p.d}" data-sesmap="${p.md5}"` : ''} data-sesbar="${p.d}|${p.md5}" aria-label="${esc(tip)}"><b class="${p.f ? 'f' : p.r == null ? 'na' : up ? 'up' : 'dn'}" style="height:${h}%;${up ? 'bottom' : 'top'}:50%"></b></${el}>`;
+    return `<${el}${go ? ` type="button" data-sesplay="${p.d}" data-sesmap="${esc(p.md5)}"` : ''} data-sesbar="${esc(`${p.d}|${p.md5}`)}" aria-label="${esc(tip)}"><b class="${p.f ? 'f' : p.r == null ? 'na' : up ? 'up' : 'dn'}" style="height:${h}%;${up ? 'bottom' : 'top'}:50%"></b></${el}>`;
   }).join('')}</div>`;
   // La tarjetita de una barra: el mapa, cómo te fue y sus datos (con los mods que usaste).
   function sesPop(bar) {
@@ -1905,21 +1914,24 @@
     if (!db) { box.innerHTML = `<div class="empty">${t('No pude cargar la base de mapas. Probá de nuevo en un rato.')}</div>`; return; }
     const { sessions, habits, n } = sesData(db), s = sessions.at(-1);
     const src = state.local ? (myName() ? '' : t('Buscá tu usuario en Análisis o iniciá sesión: así también cuento tus fails.'))
-      : myName() ? t('osu! solo muestra las últimas 24 horas: entrá seguido para no perder partidas. La app lee todas las que tenés guardadas en tu compu.')
+      : myName() ? t('En la web se anotan tus partidas de las últimas 24 horas, también los fails que osu! registre. Entrá seguido para no perderlas, o usá la app: lee las que tenés guardadas en tu compu.')
       : t('Iniciá sesión con osu! y acá aparecen tus partidas de las últimas 24 horas, con fails. La app lee todas las que tenés guardadas en tu compu.');
+    // En la web, el aviso va arriba y a la vista hasta que lo cierres; después queda en la letra chica de abajo.
+    const tip = s && !state.local && myName() && !localStorage.getItem(SES_TIP) ? `<div class="note sestip"><span>🌐 ${src}</span><button type="button" class="x" id="sesTipX" title="${t('Cerrar')}" aria-label="${t('Cerrar')}">✕</button></div>` : '';
     if (!s) { box.innerHTML = `${warmRow()}<div class="empty">${plBusy ? t('Leyendo tus partidas…') : `${t('Todavía no hay partidas para mostrar.')} ${src}`}</div>`; return; }
     const live = Date.now() - s.end < L.SESSION_GAP, w = live && sesNow({ sessions, habits }), day = (d) => new Date(d).toLocaleDateString(window.I18N.lang, { weekday: 'short', day: 'numeric', month: 'short' });
     const hm = (d) => new Date(d).toLocaleTimeString(window.I18N.lang, { hour: '2-digit', minute: '2-digit' });
     const row = (x) => `<div class="sesrow"><span class="when"><b>${day(x.start)}</b><small>${hm(x.start)} · ${sesDur(x.min)}</small></span><span class="n">${t('mapas: {n}', { n: x.plays.length })}${x.fails ? `<small>${t('fails: {n}', { n: x.fails })}</small>` : ''}</span>${sesBars(x)}<b class="r ${x.r > 0.3 ? 'up' : x.r < -0.3 ? 'dn' : ''}" title="${t('Puntos de precisión contra lo que solés sacar')}">${sesPts(x.r)}</b></div>`;
     const old = sessions.slice(0, -1).reverse();
-    box.innerHTML = `${warmRow()}<div class="panel"><div class="farmh"><h2>${live ? t('Tu sesión de ahora') : t('Tu última sesión')} <small>${day(s.start)} · ${hm(s.start)}</small></h2></div>
+    box.innerHTML = `${warmRow()}${tip}<div class="panel"><div class="farmh"><h2>${live ? t('Tu sesión de ahora') : t('Tu última sesión')} <small>${day(s.start)} · ${hm(s.start)}</small></h2></div>
         <div class="chips"><span class="chip"><b>${t('TIEMPO')}</b>${sesDur(s.min)}</span><span class="chip"><b>${t('MAPAS')}</b>${s.plays.length}</span><span class="chip"><b>${t('FAILS')}</b>${s.fails}</span><span class="chip" title="${t('Puntos de precisión contra lo que solés sacar')}"><b>${t('CONTRA LO TUYO')}</b>${sesPts(s.r)}</span></div>
         ${w ? `<div class="note snburn" style="margin-top:14px">⏸️ ${esc(sesText(w))}</div>` : ''}${sesBars(s, true)}
         <div class="legend"><span><i style="background:var(--ok)"></i>${t('mejor que lo tuyo')}</span><span><i style="background:var(--meh)"></i>${t('peor que lo tuyo')}</span><span><i style="background:var(--miss)"></i>${t('fail')}</span></div>
-        <p class="muted snhow">${t('Cada barra es una partida, comparada con lo que solés sacar en mapas de estrellas parecidas.')} ${state.local ? t('Tocá una para ver el replay.') : ''} ${src}</p></div>
+        <p class="muted snhow">${t('Cada barra es una partida, comparada con lo que solés sacar en mapas de estrellas parecidas.')} ${state.local ? t('Tocá una para ver el replay.') : ''} ${tip ? '' : src}</p></div>
       <section><h2>${t('Tus hábitos')} <small>${t('con {n} partidas', { n })}</small></h2>${sesHabits(habits)}</section>
       ${state.desktop ? `<label class="seswitch"><input type="checkbox" id="sesOn"${localStorage.getItem(SES_OFF) ? '' : ' checked'}> ${t('Avisarme cuando convenga cortar (como mucho cada 30 minutos)')}</label>` : ''}
       ${old.length ? `<section>${foldBox({ id: 'sesold', ico: 'chart', name: t('Sesiones anteriores'), tag: ['', old.length], open: true, body: `<div class="seslist">${old.slice(0, sesShown).map(row).join('')}</div>${old.length > sesShown ? `<div class="more"><button class="btn" id="sesMore">${t('Mostrar más')}</button></div>` : ''}` })}</section>` : ''}`;
+    if (tip) $('#sesTipX').onclick = () => { try { localStorage.setItem(SES_TIP, '1'); } catch { /* sin lugar: vuelve a salir */ } renderSessions(); };
     if ($('#sesMore')) $('#sesMore').onclick = () => { sesShown += 20; renderSessions(); };
     if ($('#sesOn')) $('#sesOn').onchange = (e) => { if (e.target.checked) localStorage.removeItem(SES_OFF); else localStorage.setItem(SES_OFF, '1'); };
   }
@@ -1935,7 +1947,7 @@
   function saveCard(user, scores) {
     const pick = (o, ks) => Object.fromEntries(ks.map((k) => [k, o[k]]));
     card = { user: pick(user, ['id', 'username', 'avatar', 'cover', 'pp', 'rank', 'country', 'countryRank', 'acc', 'playcount']),
-      top: scores.slice(0, 5).map((s) => ({ ...pick(s, ['artist', 'title', 'version', 'stars', 'acc', 'misses', 'pp', 'setId', 'beatmapId']), mods: modsOf(s), md5: s.map?.md5 ?? s.md5 })) };
+      top: scores.slice(0, 5).map((s) => ({ ...pick(s, ['artist', 'title', 'version', 'stars', 'acc', 'misses', 'pp', 'setId', 'beatmapId']), stars: playStars(s), mods: modsOf(s), md5: s.map?.md5 ?? s.md5 })) };
     try { localStorage.setItem(CARD_KEY, JSON.stringify(card)); } catch { /* sin lugar: se ve igual hasta que cierres */ }
   }
   const heroHtml = (user, top, lv = null) => `
@@ -2288,7 +2300,7 @@
             <span class="tag client">${esc(A.client.toUpperCase())}</span>
           </div>
           ${A.map.beatmapId ? `<button class="btn simbtn" data-similar-id="${A.map.beatmapId}" data-similar-mods="${normMods(A.map.rate > 1 ? 'DT' + (A.map.mods ?? '') : A.map.mods)}">${t('🔍 Mapas parecidos')}</button>` : ''}
-          ${A.md5 ? `<button class="btn simbtn" data-snipe="${A.md5}" title="${t('Snipear: marcarlo hasta cumplir tu objetivo')}">🎯 snipe</button>${favBtn(A.md5, 'inhero')}` : ''}
+          ${A.md5 ? `<button class="btn simbtn" data-snipe="${esc(A.md5)}" title="${t('Snipear: marcarlo hasta cumplir tu objetivo')}">🎯 snipe</button>${favBtn(A.md5, 'inhero')}` : ''}
         </div>
         <div class="result">
           <div class="grade">${grade(sc.accuracy, sc.misses)}</div>
@@ -2311,7 +2323,6 @@
       <div class="viewer">
         <div>
           <div class="stage">
-            <div class="bg" style="background-image:url('${cover(setId)}')"></div>
             <canvas id="cv"></canvas>
             <div class="bigplay" id="bigplay"><span>▶</span></div>
           </div>
@@ -2535,9 +2546,9 @@
         ctx.font = '800 12px Nunito, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText(`K${key}`, w - L + 2 + (L - 6) / 2, y + lane / 2);
       }
-      requestAnimationFrame(draw);
     };
-    requestAnimationFrame(draw);
+    viewer.onDraw = draw; // se dibuja junto con el visor: en pausa no gasta
+    viewer.kick();
   }
 
   function kindBars(byKind) {
@@ -2954,6 +2965,8 @@
   const setAudio = new Map();
   function mirrorAudio(setId, file) {
     if (!setAudio.has(setId)) {
+      // Quedan las últimas 3 en memoria.
+      for (const [id, p] of [...setAudio].slice(0, -2)) { setAudio.delete(id); p.then((u) => URL.revokeObjectURL(u)).catch(() => {}); }
       setAudio.set(setId, (async () => {
         for (let k = 0; k < 50 && !window.fflate; k++) await new Promise((r) => setTimeout(r, 200)); // el lector de .zip carga aparte
         if (!window.fflate) throw new Error('sin lector de zip');
@@ -2970,6 +2983,15 @@
     return setAudio.get(setId);
   }
 
+  let localUrl = null; // solo la del replay abierto: se libera al abrir otro
+  async function localAudio(src) {
+    const r = await fetch(src);
+    if (!r.ok) throw new Error(`audio: ${r.status}`);
+    const b = await r.blob();
+    if (localUrl) URL.revokeObjectURL(localUrl);
+    return (localUrl = URL.createObjectURL(b));
+  }
+
   function setupViewer(V, A) {
     const objs = V.objects;
     const fmt = (ms) => { const s = Math.max(0, ms) / 1000; return `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`; };
@@ -2977,7 +2999,8 @@
     const pp = $('#pp'), big = $('#bigplay');
     let t0 = 0;
     const viewer = new ReplayViewer($('#cv'), V, {
-      audioSrc: V.audio,
+      audioSrc: state.desktop ? null : V.audio,
+      onAudioError: () => { $('#musicHint').textContent = t(' · no pude reproducir la música de este mapa'); },
       onState: (on) => { pp.textContent = on ? '❚❚' : '▶'; },
       onTime: (t) => {
         big.style.display = !viewer.playing && t <= viewer.start + 1 ? '' : 'none';
@@ -2990,8 +3013,12 @@
     });
     t0 = viewer.start;
     state.viewer = viewer;
-    if (!V.audio && V.setId && V.audioFile) {
-      mirrorAudio(V.setId, V.audioFile)
+    if (V.setId) viewer.setBackground(cover(V.setId));
+    // En la app, la canción de tu carpeta se carga primero en memoria: el navegador del AppImage no reproduce desde coach://.
+    const local = state.desktop && V.audio ? localAudio(V.audio) : null, web = () => mirrorAudio(V.setId, V.audioFile);
+    const song = local ? (V.setId && V.audioFile ? local.catch(web) : local) : !V.audio && V.setId && V.audioFile ? web() : null;
+    if (song) {
+      song
         .then((url) => { if (state.viewer !== viewer) return; viewer.setAudio(url, volume); $('#musicHint').textContent = ''; })
         .catch(() => { if (state.viewer === viewer) $('#musicHint').textContent = t(' · no pude bajar la música de este mapa'); });
     }
@@ -4163,6 +4190,13 @@
     { key: 'rhythm', label: t('ritmos variados'), focus: 'rhythm-misses' },
     { key: 'density', label: t('mapas densos'), focus: null },
   ];
+  // Estrellas de una jugada con sus mods: osu! manda siempre las del mapa sin mods.
+  const playStars = (s) => {
+    const ms = modsOf(s), pp = s.map?.pp, sp = (s.mods ?? []).find((m) => m.settings?.speed_change)?.settings.speed_change;
+    if (sp && sp !== 1.5) return s.stars; // velocidad a mano: la base no la tiene
+    const dt = rateOf(ms) > 1, hr = ms.includes('HR');
+    return (dt && hr ? pp?.hrdt?.stars ?? pp?.dt?.stars : dt ? pp?.dt?.stars : hr ? pp?.hr?.stars : null) ?? s.stars;
+  };
   const rateOf = (mods) => (mods.some((m) => m === 'DT' || m === 'NC') ? 1.5 : mods.includes('HT') ? 0.75 : 1);
   const modsOf = (s) => (s.mods ?? []).map((m) => (typeof m === 'string' ? m : m.acronym));
 
@@ -4459,7 +4493,7 @@
     <section>
       <h2>${t('Tu top 100 en números')}</h2>
       <div class="panel flat"><div class="tiles">
-        <div class="tile"><div class="k">${t('Nivel')}</div><div class="v">${cnt(level.stars, 1, '★')}</div><div class="s">${t('estrellas sin mods (top 20)')}</div></div>
+        <div class="tile"><div class="k">${t('Nivel')}</div><div class="v">${cnt(median(top20.map((s) => playStars(s) ?? s.map.stars)), 1, '★')}</div><div class="s">${t('con tus mods (top 20)')}</div></div>
         <div class="tile"><div class="k">${t('BPM real')}</div><div class="v">${cnt(Math.round(effBpm))}</div><div class="s">${t('con tus mods')}</div></div>
         <div class="tile"><div class="k">${t('Full combos')}</div><div class="v">${cnt(fc, 0, '', '%')}</div><div class="s">${t('{a} de {b}', { a: fc, b: scores.length })}</div></div>
         <div class="tile"><div class="k">${t('Precisión')}</div><div class="v">${cnt(scores.reduce((a, s) => a + s.acc, 0) / scores.length * 100, 1, '', '%')}</div><div class="s">${t('promedio del top')}</div></div>
@@ -4493,7 +4527,7 @@
     <section>${foldBox({ id: 'tops', ico: 'chart', name: t('Tus top plays'), sum: `${Math.round(scores[0].pp)}pp · ${esc(scores[0].title)}`, tag: ['', scores.length], body: `<div class="tabx">
         <table class="rtab"><thead><tr><th>#</th><th>${t('Mapa')}</th><th>${t('Mods')}</th><th>★</th><th>${t('Precisión')}</th><th>${t('Misses')}</th><th>pp</th><th></th></tr></thead><tbody>
         ${scores.map((s, i) => `<tr><td class="muted">${i + 1}</td><td class="ttl">${esc(s.artist)} - ${esc(s.title)} <span class="muted">[${esc(s.version)}]</span></td>
-          <td>${esc(modsOf(s).join('') || 'NM')}</td><td>${f2(s.stars)}</td><td>${(s.acc * 100).toFixed(2)}%</td>
+          <td>${esc(modsOf(s).join('') || 'NM')}</td><td>${f2(playStars(s))}</td><td>${(s.acc * 100).toFixed(2)}%</td>
           <td style="color:${s.misses ? 'var(--miss)' : 'var(--ok)'}">${s.misses}</td><td style="color:var(--pink);font-weight:900">${Math.round(s.pp)}</td>
           <td><button class="btn" data-similar="${s.map.md5}" data-similar-mods="${normMods(modsOf(s).join(''))}" style="padding:4px 8px;font-size:12px">${t('parecidos')}</button> ${favBtn(s.map.md5, 'inrow')}</td></tr>`).join('')}
         </tbody></table></div>` })}
@@ -4509,13 +4543,20 @@
   // ---------- sesión con osu! ----------
   // El Worker hace el inicio de sesión (OAuth de osu!) y vuelve con #/perfil?login=<id, nombre, avatar>.
   // Solo guardamos eso en este navegador: no hay contraseñas ni tokens.
-  const LOGIN_KEY = 'osu-coach-login';
+  const LOGIN_KEY = 'osu-coach-login', LOGIN_AT = 'osu-coach-login-at';
+  document.addEventListener('click', (e) => { if (e.target.closest('[data-applogin], a[href*="/login?return="]')) try { localStorage.setItem(LOGIN_AT, String(Date.now())); } catch { /* sin guardado no hay sesión */ } }, true);
   let me = null;
   try { me = JSON.parse(localStorage.getItem(LOGIN_KEY) || 'null'); } catch { me = null; }
   let loginMsg = '';
   {
     const m = location.hash.match(/[?&]login=([\w-]+)/);
-    if (m) {
+    // Solo si el inicio de sesión lo empezaste acá hace poco: un link que te pasan no puede cambiarte el usuario.
+    let asked = 0;
+    try { asked = Number(localStorage.getItem(LOGIN_AT)) || 0; localStorage.removeItem(LOGIN_AT); } catch { /* sin guardado no hay sesión */ }
+    if (m && Date.now() - asked > 15 * 6e4) {
+      loginMsg = t('No se pudo iniciar sesión con osu!. Probá de nuevo.');
+      history.replaceState(null, '', '#/perfil');
+    } else if (m) {
       try {
         const bin = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'));
         me = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0))));
@@ -4535,7 +4576,7 @@
   document.addEventListener('click', async (e) => {
     if (!e.target.closest('[data-applogin]')) return;
     e.preventDefault();
-    const r = await fetch(apiUrl('applogin')).then((x) => x.json()).catch(() => ({ error: t('sin conexión') }));
+    const r = await fetch(apiUrl('applogin'), POST).then((x) => x.json()).catch(() => ({ error: t('sin conexión') }));
     notify(r.ok ? t('Seguí en tu navegador: cuando aceptes, volvés solo acá.') : t('No pude abrir el navegador ({x}).', { x: err(r.error) }), 6000);
   });
   function renderUser() {
@@ -4579,13 +4620,13 @@
   document.addEventListener('click', async (e) => {
     if (!e.target.closest('[data-pickosu]')) return;
     e.preventDefault();
-    const r = await fetch(apiUrl('pickosu')).then((x) => x.json()).catch(() => ({}));
+    const r = await fetch(apiUrl('pickosu'), POST).then((x) => x.json()).catch(() => ({}));
     if (r.ok) location.reload(); // vuelve a cargar replays, skins y mapas con la carpeta nueva
     else if (r.error) notify(err(r.error), 6000);
   });
 
   // ---------- al cerrar: cerrar o dejar en segundo plano (app de Windows; ver "background" en src-tauri/src/main.rs) ----------
-  const winDo = (what, q = {}) => fetch(apiUrl(`window/${what}?${Object.entries(q).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&')}`)).then((r) => r.json()).catch(() => ({}));
+  const winDo = (what, q = {}) => fetch(apiUrl(`window/${what}?${Object.entries(q).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&')}`), POST).then((r) => r.json()).catch(() => ({}));
   const closeLabel = () => { $('#closeBtn').textContent = { ask: t('Al cerrar: preguntar'), tray: t('Al cerrar: segundo plano'), close: t('Al cerrar: cerrar') }[state.onClose]; };
   function initClose() {
     if (!state.onClose) return;
@@ -4671,7 +4712,7 @@
       <button class="btn pri" id="updGo">${t('Actualizar')}</button></div>`);
     $('#updGo').onclick = async (e) => {
       e.target.disabled = true; e.target.textContent = t('Actualizando…');
-      const r = await fetch(apiUrl('update-install')).then((x) => x.json()).catch(() => ({ error: t('No se pudo actualizar.') }));
+      const r = await fetch(apiUrl('update-install'), POST).then((x) => x.json()).catch(() => ({ error: t('No se pudo actualizar.') }));
       notify(err(r.error) || t('Listo'), 6000); e.target.disabled = false; e.target.textContent = t('Actualizar');
     };
   }

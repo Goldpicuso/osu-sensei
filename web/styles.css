@@ -425,7 +425,6 @@ svg text { fill: var(--dim); font: 600 11px Nunito, sans-serif; }
 /* visor */
 .viewer { display: grid; grid-template-columns: 1fr 340px; gap: 20px; }
 .stage { position: relative; border-radius: var(--radius); overflow: hidden; background: #000; }
-.stage .bg { position: absolute; inset: 0; background-size: cover; background-position: center; filter: brightness(.18) blur(2px); transform: scale(1.03); }
 .stage canvas { position: relative; display: block; width: 100%; }
 .stage .bigplay { position: absolute; inset: 0; display: grid; place-items: center; cursor: pointer; }
 .stage .bigplay span { width: 84px; height: 84px; border-radius: 50%; background: var(--pink); display: grid; place-items: center; font-size: 34px; box-shadow: 0 8px 30px #ff66aa66; padding-left: 6px; }
@@ -593,7 +592,7 @@ table.rtab { width: 100%; border-collapse: collapse; font-size: 14px; }
 /* ventanitas y chips */
 .pop, .suggest:not([hidden]) { animation: popIn .16s var(--ease) both; transform-origin: top left; }
 .refchip { animation: popIn .2s var(--ease) both; }
-.tag.nuevo { animation: glow 2.4s ease-in-out infinite; }
+.tag.nuevo { animation: glow 2.4s ease-in-out 3; }
 .navuser .me img { transition: box-shadow .2s; }
 .navuser .me:hover img { box-shadow: 0 0 0 2px var(--pink); }
 .progress div { transition: width .35s var(--ease); }
@@ -1141,3 +1140,7 @@ html.intro-on { overflow: hidden; }
 /* guías en pantallas chicas: la escena se achica para que la ventana no se salga */
 .guide-bg { grid-template-columns: minmax(0, 1fr); justify-items: center; }
 @media (max-width: 440px) { .gs { zoom: .82; } } @media (max-width: 355px) { .gs { zoom: .66; } }
+.sestip { display: flex; align-items: flex-start; gap: 10px; margin: 0 0 14px; }
+.sestip span { flex: 1; }
+.sestip .x { flex: none; border: 0; background: none; color: var(--muted); font: 800 14px Nunito, sans-serif; padding: 2px 6px; cursor: pointer; }
+.sestip .x:hover { color: var(--text); }

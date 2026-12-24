@@ -11,9 +11,16 @@ export { ratePlays, splitSessions, habits, sessionWarning, SESSION_GAP } from '.
 export { styleBpm, streamBins, streamLimit } from '../../src/speed.js';
 export { partRows } from '../../src/partRows.js';
 
+// osu! no deja más de 9000 repeticiones por slider: con un millón (mapas troll o armados) se cuelga la página.
+function readMap(osuText) {
+  const at = osuText.indexOf('[HitObjects]');
+  for (const m of osuText.slice(at < 0 ? osuText.length : at).matchAll(/^[^,\n]*(?:,[^,\n]*){4},[^,\n]*\|[^,\n]*,\s*([^,\s]+)/gm)) if (!(Number(m[1]) <= 9000)) throw new Error('Este mapa tiene sliders imposibles y no se puede analizar.');
+  return new BeatmapDecoder().decodeFromString(osuText, { parseStoryboard: false });
+}
+
 // Huella + pp de un mapa a partir del .osu (para mapas que no están en la base).
 export function mapInfoFromOsu(osuText, extra = {}) {
-  const fp = fingerprint(new BeatmapDecoder().decodeFromString(osuText, { parseStoryboard: false }));
+  const fp = fingerprint(readMap(osuText));
   if (!fp) return null;
   let p = null;
   try { p = mapPp(osuText); } catch { /* sin pp */ }
@@ -43,14 +50,18 @@ export const tagNames = (data) => data.tagNames ?? {};
 // Lee un .osr: devuelve lo necesario para pedir el mapa y analizar.
 export async function readReplay(bytes) {
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const score = await new ScoreDecoder().decodeFromBuffer(u8, true);
-  const replayInfo = await readReplayExtra(u8);
-  return { score, replayInfo, md5: score.info.beatmapHashMD5, ruleset: score.info.rulesetId, player: score.info.username };
+  const broken = (e) => { console.error(e); throw new Error('El archivo está dañado o no es un replay de osu!.'); };
+  const score = await new ScoreDecoder().decodeFromBuffer(u8, true).catch(broken);
+  const replayInfo = await readReplayExtra(u8).catch(broken);
+  // El md5 viene escrito en el archivo y termina en la página: solo se acepta si de verdad es un md5.
+  const md5 = String(score.info.beatmapHashMD5 ?? '').toLowerCase();
+  if (!/^[0-9a-f]{32}$/.test(md5)) throw new Error('El archivo está dañado o no es un replay de osu!.');
+  return { score, replayInfo, md5, ruleset: score.info.rulesetId, player: score.info.username };
 }
 
 // Analiza un replay ya leído con el texto del .osu.
 export function analyzeReplay(replay, osuText) {
-  const beatmap = new BeatmapDecoder().decodeFromString(osuText, { parseStoryboard: false });
+  const beatmap = readMap(osuText);
   const r = analyze(replay.score, beatmap, replay.replayInfo);
   r.md5 = replay.md5;
   const viewer = viewerData(replay.score, beatmap, r);

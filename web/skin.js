@@ -4,13 +4,15 @@
   const IMG = /\.(png|jpg|jpeg)$/i;
 
   function parseIni(text) {
-    const ini = { General: {}, Colours: {}, Fonts: {} };
+    // Sin prototipo: una sección o clave "__proto__" en el skin.ini no puede tocar el resto de la página.
+    const obj = () => Object.create(null), ini = obj();
+    for (const k of ['General', 'Colours', 'Fonts']) ini[k] = obj();
     let sec = 'General';
     for (let line of text.split(/\r?\n/)) {
       line = line.replace(/\/\/.*$/, '').trim();
       if (!line) continue;
       const s = line.match(/^\[(.+)\]$/);
-      if (s) { sec = s[1]; ini[sec] = ini[sec] || {}; continue; }
+      if (s) { sec = s[1]; ini[sec] ??= obj(); continue; }
       const kv = line.match(/^([^:]+):\s*(.*)$/);
       if (kv) ini[sec][kv[1].trim()] = kv[2].trim();
     }
@@ -151,12 +153,21 @@
   async function fromOsk(file) {
     if (!window.fflate) throw new Error('No se pudo cargar el lector de .osk');
     const data = new Uint8Array(await file.arrayBuffer());
-    const unz = fflate.unzipSync(data, { filter: (f) => IMG.test(f.name) || /skin\.ini$/i.test(f.name) });
+    // Primero el skin.ini (dice cómo se llaman los números) y después solo las imágenes que usa el visor, con un máximo:
+    // un .osk de pocos KB puede ocupar cientos de MB al abrirlo.
     const files = new Map();
-    for (const [path, bytes] of Object.entries(unz)) {
-      if (path.split('/').filter(Boolean).length > 2) continue;
-      files.set(base(path), new Blob([bytes]));
-    }
+    let room = 150e6;
+    const take = (ok) => {
+      const unz = fflate.unzipSync(data, { filter: (f) => {
+        if (f.name.split('/').filter(Boolean).length > 2 || f.originalSize > 30e6 || f.originalSize > room || !ok(base(f.name))) return false;
+        room -= f.originalSize;
+        return true;
+      } });
+      for (const [path, bytes] of Object.entries(unz)) files.set(base(path), new Blob([bytes]));
+    };
+    take((n) => n === 'skin.ini');
+    const prefix = await iniNumberPrefix(files.get('skin.ini'));
+    take((n) => IMG.test(n) && wanted(n, prefix));
     return new Skin(file.name.replace(/\.osk$/i, ''), await prune(files)).init();
   }
 

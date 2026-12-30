@@ -21,7 +21,19 @@ function reader(bytes) {
   return r;
 }
 
-// Devuelve { version, isLazer, extra } — extra es el JSON de lazer (o null).
+// Un bloque de pocos KB puede ocupar cientos de MB al abrirlo. Cabecera LZMA: 5 bytes de ajustes y 8 con el tamaño
+// final (0 o -1 = no se sabe: se corta en el máximo). El replay más largo queda muy por debajo.
+const MAX_RAW = 10e6;
+function limit(b) {
+  if (b.length < 13) return b;
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength), size = v.getBigInt64(5, true);
+  if (size > MAX_RAW) throw new Error('replay demasiado grande');
+  if (size <= 0) v.setBigInt64(5, BigInt(MAX_RAW), true);
+  return b;
+}
+
+// Devuelve { version, isLazer, extra, hasData } — extra es el JSON de lazer (o null); hasData: trae la partida.
+// Puede ajustar el tamaño escrito en la cabecera LZMA de `bytes`: conviene pasarle una copia.
 export async function readReplayExtra(bytes) {
   const r = reader(bytes);
   r.u8();                                // modo
@@ -31,7 +43,7 @@ export async function readReplayExtra(bytes) {
   const mods = r.i32();
   r.str();                               // barra de vida
   r.skip(8);                             // fecha
-  r.skip(r.i32());                       // datos del replay
+  const data = limit(r.take(r.i32()));   // datos del replay
   r.skip(8);                             // id online
   if (mods & (1 << 23)) r.skip(8);       // Target Practice: precisión extra
   const isLazer = version >= LAZER_VERSION;
@@ -39,11 +51,11 @@ export async function readReplayExtra(bytes) {
   if (isLazer && r.left() >= 4) {
     const len = r.i32();
     if (len > 0 && r.left() >= len) {
-      const raw = await decompress(r.take(len));
+      const raw = await decompress(limit(r.take(len)));
       extra = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(new Uint8Array(raw)));
     }
   }
-  return { version, isLazer, extra };
+  return { version, isLazer, extra, hasData: data.length > 0 };
 }
 
 // Velocidad real de la partida según los mods de lazer (DT/NC/HT/DC con ajuste de velocidad).

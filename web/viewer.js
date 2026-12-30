@@ -27,11 +27,13 @@
         this.audio.preload = 'auto';
         this.audio.volume = 0.35;
         this.audio.preservesPitch = true;
+        this.watchAudio();
       }
       this.loop = this.loop.bind(this);
       this.raf = null;
       this._resize = () => this.resize();
       window.addEventListener('resize', this._resize);
+      this.ro = new ResizeObserver(this._resize); this.ro.observe(canvas); // también al volver a mostrarse la sección
       this.resize(); // pide el primer cuadro
     }
 
@@ -84,6 +86,7 @@
       this.audio.preload = 'auto';
       this.audio.volume = volume;
       this.audio.preservesPitch = true;
+      this.watchAudio();
       if (this.playing) {
         this.time = t; this.t0 = performance.now();
         this.audio.currentTime = Math.max(0, t / 1000);
@@ -94,7 +97,15 @@
     // Pausar enseguida corta el play (AbortError) y el navegador puede pedir un clic antes: eso no es una falla.
     startAudio() {
       const a = this.audio;
-      a.play().catch((e) => { if (a === this.audio && !this.dead && !/AbortError|NotAllowedError/.test(e.name)) this.opts.onAudioError?.(e); });
+      a.play().catch((e) => { if (!/AbortError|NotAllowedError/.test(e.name)) this.audioFail(a, e); });
+    }
+    // Si la canción falla (al empezar o a mitad), el replay sigue con su propio reloj.
+    watchAudio() { const a = this.audio; a.onerror = () => this.audioFail(a, a.error); }
+    audioFail(a, e) {
+      if (a !== this.audio || this.dead) return;
+      if (this.playing) { this.time = Math.max(this.time, this.now()); this.t0 = performance.now(); }
+      this.audio = null;
+      this.opts.onAudioError?.(e);
     }
     // skin: objeto de OsuSkin (o null para el aspecto por defecto). skinColors: usar los colores de combo del skin.
     setSkin(skin, skinColors = true) { this.skin = skin; this.skinColors = skinColors; this.kick(); }
@@ -132,8 +143,10 @@
     // ---------- dibujo ----------
     resize() {
       const dpr = window.devicePixelRatio || 1;
-      const w = this.c.clientWidth || 800;
-      this.c.width = Math.round(w * dpr);
+      if (!this.c.clientWidth && this.scale) return; // escondido: se mide al volver a mostrarse
+      const w = this.c.clientWidth || 800, cw = Math.round(w * dpr);
+      if (this.scale && cw === this.c.width) return;
+      this.c.width = cw;
       this.c.height = Math.round(w * 0.75 * dpr);
       this.scale = this.c.width / W;
       this.paintBg();
@@ -144,6 +157,7 @@
       this.audio?.pause();
       if (this.audio) this.audio.src = '';
       window.removeEventListener('resize', this._resize);
+      this.ro.disconnect();
     }
     // Pide un cuadro. Mientras se reproduce se piden solos; en pausa, solo cuando algo cambia.
     kick() { this.raf ??= requestAnimationFrame(this.loop); }

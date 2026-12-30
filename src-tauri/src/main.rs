@@ -125,19 +125,36 @@ fn find_osu_dir(data: &Path) -> Option<PathBuf> {
     // En Linux, osu! stable corre con Wine: se busca en los lugares donde lo dejan osu-winello, Wine y Lutris.
     #[cfg(not(windows))]
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        let user = std::env::var("USER").unwrap_or_default();
         let mut prefixes: Vec<PathBuf> = std::env::var_os("WINEPREFIX").map(PathBuf::from).into_iter().collect();
         prefixes.extend([home.join(".wine"), home.join("Games/osu"), home.join("Games/osu!"), home.join(".local/share/wineprefixes/osu")]);
         for sub in ["osu-wine/osu!", "osu-wine/OSU", "osu-wine/osu", "osu!"] { cands.push(home.join(".local/share").join(sub)); }
         for sub in ["osu!", "Games/osu!", "Juegos/osu!", ".osu"] { cands.push(home.join(sub)); }
         for p in prefixes {
-            let local = format!("users/{user}/AppData/Local/osu!");
-            for sub in ["osu!", "Program Files/osu!", "Program Files (x86)/osu!", local.as_str()] {
+            for sub in ["osu!", "Program Files/osu!", "Program Files (x86)/osu!"] {
                 cands.push(p.join("drive_c").join(sub));
             }
+            // Todos los usuarios del prefijo: con Proton se llama "steamuser", no como el de la compu.
+            cands.extend(fs::read_dir(p.join("drive_c/users")).into_iter().flatten().flatten().map(|u| u.path().join("AppData/Local/osu!")));
         }
     }
     cands.into_iter().find(|d| looks_like_osu(d))
+}
+
+/// La carpeta de mapas de stable: Songs, o la que diga BeatmapDirectory en osu!.<usuario>.cfg.
+#[cfg(not(windows))]
+fn songs_dir() -> Option<PathBuf> {
+    osu_dir().map(|osu| songs_of(&osu))
+}
+fn songs_of(osu: &Path) -> PathBuf {
+    let custom = fs::read_dir(osu).into_iter().flatten().flatten()
+        .filter(|e| { let n = e.file_name().to_string_lossy().to_lowercase(); n.starts_with("osu!.") && n.ends_with(".cfg") && n != "osu!.cfg" })
+        .find_map(|e| {
+            let text = String::from_utf8_lossy(&fs::read(e.path()).ok()?).into_owned();
+            text.lines().find_map(|l| Some(l.strip_prefix("BeatmapDirectory")?.trim_start().strip_prefix('=')?.trim().replace('\\', "/")))
+        });
+    // Wine: Z: es la raíz del disco.
+    let unix = |c: &str| if cfg!(unix) { c.strip_prefix("Z:").or_else(|| c.strip_prefix("z:")).unwrap_or(c).to_string() } else { c.to_string() };
+    custom.filter(|c| !c.is_empty()).map(|c| osu.join(unix(&c))).filter(|d| d.is_dir()).unwrap_or_else(|| osu.join("Songs"))
 }
 
 /// Carpeta de datos de osu!lazer: %APPDATA%\osu en Windows; en Linux ~/.local/share/osu (o la de Flatpak).
@@ -151,7 +168,12 @@ fn lazer_dir(sub: &str) -> Option<PathBuf> {
         let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| home.as_ref().map(|h| h.join(".local/share")));
         xdg.map(|d| d.join("osu")).into_iter().chain(home.map(|h| h.join(".var/app/sh.ppy.osu/data/osu"))).collect()
     };
-    roots.into_iter().map(|d| d.join(sub)).find(|d| d.is_dir())
+    roots.into_iter().map(|d| moved_lazer(&d).unwrap_or(d)).map(|d| d.join(sub)).find(|d| d.is_dir())
+}
+/// Si moviste los datos desde los ajustes de lazer, storage.ini (en la carpeta de siempre) dice adónde fueron.
+fn moved_lazer(d: &Path) -> Option<PathBuf> {
+    let t = fs::read_to_string(d.join("storage.ini")).ok()?;
+    t.lines().find_map(|l| Some(PathBuf::from(l.strip_prefix("FullPath")?.trim_start().strip_prefix('=')?.trim()))).filter(|p| p.is_dir())
 }
 
 // ---------- índice de mapas: md5 del .osu -> ruta ----------
@@ -224,21 +246,23 @@ fn rebuild(force: bool) {
     let lz = lazer_dir("files");
     let is_lz = |k: &str| lz.as_ref().map(|d| Path::new(k).starts_with(d)).unwrap_or(false);
     let mut files: Files = old.iter().filter(|(k, _)| is_lz(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
-    if let Some(osu) = osu_dir() {
-        for d in fs::read_dir(osu.join("Songs")).into_iter().flatten().flatten() {
-            if !d.file_type().map(|t| t.is_dir()).unwrap_or(false) { continue; }
+    let osu = osu_dir();
+    if let Some(songs) = osu.as_deref().map(songs_of) {
+        for d in fs::read_dir(songs).into_iter().flatten().flatten() {
+            if osu_dir() != osu || lazer_dir("files") != lz { break; } // elegiste otra carpeta: pick_osu descarta este índice
+            if !d.file_type().is_ok_and(|t| t.is_dir() || t.is_symlink() && d.path().is_dir()) { continue; } // también las carpetas enlazadas
             for f in fs::read_dir(d.path()).into_iter().flatten().flatten() {
                 if f.file_name().to_string_lossy().to_lowercase().ends_with(".osu") { check(&mut files, &old, f.path(), false); }
             }
         }
     }
     publish(&files);
-    let _ = fs::write(cache_file(), serde_json::to_string(&files).unwrap_or_default());
+    if files != old { let _ = fs::write(cache_file(), serde_json::to_string(&files).unwrap_or_default()); }
     *g = Some(files);
     drop(g);
     // Paso 2: lazer, como mucho cada 5 minutos.
     let mut at = LAZER_AT.lock().unwrap();
-    if lz.is_some() && at.map(|t| t.elapsed() > Duration::from_secs(300)).unwrap_or(true) {
+    if lz.is_some() && lz == lazer_dir("files") && at.map(|t| t.elapsed() > Duration::from_secs(300)).unwrap_or(true) {
         *at = Some(Instant::now());
         std::thread::spawn(move || {
             let mut paths = vec![];
@@ -247,10 +271,11 @@ fn rebuild(force: bool) {
             let mut lzf = Files::new();
             for p in paths { check(&mut lzf, &old, p, true); } // sin trabar las búsquedas mientras tanto
             let mut g = BUILD.lock().unwrap();
+            if lazer_dir("files") != lz { return; } // mientras tanto elegiste otra carpeta de lazer
             let mut files: Files = g.take().unwrap_or_default().into_iter().filter(|(k, _)| !is_lz_dir(k)).collect();
             files.extend(lzf);
             publish(&files);
-            let _ = fs::write(cache_file(), serde_json::to_string(&files).unwrap_or_default());
+            if files != old { let _ = fs::write(cache_file(), serde_json::to_string(&files).unwrap_or_default()); }
             *g = Some(files);
         });
     }
@@ -310,8 +335,17 @@ fn mime(p: &Path) -> &'static str {
 const MAX_FILE: u64 = 300 * 1024 * 1024;
 
 /// Un archivo que nombra un mapa, solo si de verdad está adentro de la carpeta de ese mapa.
+/// Los mapas se hacen en Windows: "\\" separa carpetas y no importan las mayúsculas.
 fn inside(dir: &Path, name: &str) -> Option<PathBuf> {
-    let (d, p) = (dir.canonicalize().ok()?, dir.join(name).canonicalize().ok()?);
+    let d = dir.canonicalize().ok()?;
+    let mut p = d.clone();
+    for part in name.replace('\\', "/").split('/').filter(|s| !s.is_empty() && *s != ".") {
+        let exact = p.join(part);
+        p = if exact.exists() { exact } else {
+            fs::read_dir(&p).ok()?.flatten().find(|e| e.file_name().to_string_lossy().to_lowercase() == part.to_lowercase())?.path()
+        };
+    }
+    let p = p.canonicalize().ok()?;
     p.starts_with(&d).then_some(p)
 }
 
@@ -335,6 +369,7 @@ fn send_file(req: &Request<Vec<u8>>, p: &Path, cache: &str) -> Res {
                 .header("Accept-Ranges", "bytes").header("Content-Range", format!("bytes {start}-{end}/{len}"))
                 .body(body[start..=end].to_vec()).unwrap();
         }
+        return Response::builder().status(416).header("Content-Range", format!("bytes */{len}")).body(vec![]).unwrap();
     }
     Response::builder().status(200).header("Content-Type", mime(p)).header("Cache-Control", cache)
         .header("Accept-Ranges", "bytes").body(body).unwrap()
@@ -344,6 +379,13 @@ fn send_file(req: &Request<Vec<u8>>, p: &Path, cache: &str) -> Res {
 fn fetch(url: &str) -> Result<(u16, String, Vec<u8>), String> {
     fetch_t(url, 60)
 }
+/// Junta la respuesta, con un máximo: sin tope, un servidor roto podría llenar la memoria.
+fn read_body(r: ureq::Response) -> Result<Vec<u8>, String> {
+    let mut body = vec![];
+    r.into_reader().take(MAX_FILE + 1).read_to_end(&mut body).map_err(|e| e.to_string())?;
+    if body.len() as u64 > MAX_FILE { return Err("respuesta demasiado grande".into()); }
+    Ok(body)
+}
 fn fetch_t(url: &str, secs: u64) -> Result<(u16, String, Vec<u8>), String> {
     let r = match ureq::get(url).timeout(Duration::from_secs(secs)).call() {
         Ok(r) | Err(ureq::Error::Status(_, r)) => r,
@@ -351,9 +393,7 @@ fn fetch_t(url: &str, secs: u64) -> Result<(u16, String, Vec<u8>), String> {
     };
     let code = r.status();
     let ctype = r.header("Content-Type").unwrap_or("application/octet-stream").to_string();
-    let mut body = vec![];
-    r.into_reader().read_to_end(&mut body).map_err(|e| e.to_string())?;
-    Ok((code, ctype, body))
+    Ok((code, ctype, read_body(r)?))
 }
 fn proxy(url: &str) -> Res {
     let first = fetch(url);
@@ -388,13 +428,17 @@ fn pct_decode(s: &str) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
-fn hex(s: &str) -> String {
-    s.bytes().map(|b| format!("{b:02x}")).collect()
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
 }
-fn unhex(s: &str) -> Option<String> {
+/// Una ruta escrita con hex(). En Linux un nombre puede no ser UTF-8.
+fn unhex(s: &str) -> Option<PathBuf> {
     if s.len() % 2 != 0 { return None; }
     let bytes: Option<Vec<u8>> = (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect();
-    String::from_utf8(bytes?).ok()
+    #[cfg(unix)]
+    return Some(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes?).into());
+    #[cfg(not(unix))]
+    String::from_utf8(bytes?).ok().map(PathBuf::from)
 }
 // Un solo nombre, sin salir de la carpeta. Los puntos suspensivos ("Mapa... [Hard]") valen; ".." solo, no.
 fn safe_name(s: &str) -> bool {
@@ -523,7 +567,7 @@ fn rep_json(r: &Rep) -> Value {
     let name = r.md5.as_deref().and_then(map_name)
         .or_else(|| r.md5.is_none().then(|| r.path.file_stem().map(|s| s.to_string_lossy().into_owned())).flatten())
         .unwrap_or_else(|| "Partida (mapa que no está en tu carpeta)".into());
-    json!({ "id": hex(&r.path.to_string_lossy()), "name": name, "mtime": r.mtime, "mine": r.md5.is_some(), "md5": r.md5 })
+    json!({ "id": hex(r.path.as_os_str().as_encoded_bytes()), "name": name, "mtime": r.mtime, "mine": r.md5.is_some(), "md5": r.md5 })
 }
 
 // ---------- segundo plano (Windows): al cerrar, la app puede quedar en un ícono al lado del reloj ----------
@@ -700,7 +744,7 @@ fn api(app: &AppHandle, req: &Request<Vec<u8>>, parts: &[String], query: &str) -
         // La partida más nueva (la página pregunta cada pocos segundos para avisarte cuando terminás un mapa).
         "latest" => json_res(200, json!({ "replay": list_replays().first().map(rep_json) })),
         "replay" => {
-            let Some(p) = unhex(arg).map(PathBuf::from) else { return empty(400) };
+            let Some(p) = unhex(arg) else { return empty(400) };
             let ok = p.extension().map(|e| e.eq_ignore_ascii_case("osr")).unwrap_or(false)
                 && !goes_up(&p)
                 && replay_dirs().iter().any(|d| p.starts_with(d));
@@ -710,7 +754,7 @@ fn api(app: &AppHandle, req: &Request<Vec<u8>>, parts: &[String], query: &str) -
             let Some(skins) = osu_dir().map(|o| o.join("Skins")) else { return json_res(200, json!({ "skins": [] })) };
             if arg.is_empty() {
                 let mut names: Vec<String> = fs::read_dir(&skins).into_iter().flatten().flatten()
-                    .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                    .filter(|e| e.path().is_dir())
                     .map(|e| e.file_name().to_string_lossy().into_owned()).collect();
                 names.sort_by_key(|n| n.to_lowercase());
                 return json_res(200, json!({ "skins": names }));
@@ -810,13 +854,18 @@ fn login_wait(listener: &std::net::TcpListener, key: &str, wait: impl Fn() -> bo
 }
 
 // ---------- descargas: bajar el .osz y pasárselo a osu! para que lo importe ----------
+/// En el disco y no en /tmp, que en muchas distros de Linux es memoria RAM. Se vacía al abrir la app.
+fn downloads_dir(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_cache_dir().ok().map(|d| d.join("descargas"))
+}
+
 fn download(app: &AppHandle, set: &str) -> Res {
     if set.is_empty() || !set.bytes().all(|c| c.is_ascii_digit()) { return empty(400); }
     let body = match fetch_t(&format!("https://osu.direct/api/d/{set}"), 300) {
         Ok((200, _, b)) if b.starts_with(b"PK") => b, // un .osz es un .zip
         _ => return json_res(502, json!({ "error": "No se pudo bajar el mapa. Probá de nuevo en un rato." })),
     };
-    let dir = std::env::temp_dir().join("osucoach");
+    let Some(dir) = downloads_dir(app) else { return json_res(500, json!({ "error": "No pude guardar el mapa." })) };
     let _ = fs::create_dir_all(&dir);
     let file = dir.join(format!("{set}.osz"));
     if fs::write(&file, &body).is_err() { return json_res(500, json!({ "error": "No pude guardar el mapa." })); }
@@ -826,8 +875,10 @@ fn download(app: &AppHandle, set: &str) -> Res {
         .map(|e| std::process::Command::new(e).arg(&file).spawn().is_ok()).unwrap_or(false);
     // Linux (osu! stable con Wine): se deja el .osz en Songs y osu! lo importa solo cuando vuelve a mirar esa carpeta.
     #[cfg(not(windows))]
-    let stable = osu_dir().map(|d| d.join("Songs")).filter(|d| d.is_dir())
+    let stable = songs_dir().filter(|d| d.is_dir())
         .map(|d| fs::copy(&file, d.join(format!("{set}.osz"))).is_ok()).unwrap_or(false);
+    #[cfg(not(windows))]
+    if stable { let _ = fs::remove_file(&file); }
     // Si no, se abre con el programa que tenga la compu para .osz (por ejemplo lazer).
     let opened = stable || open_out(app, &file.to_string_lossy()).is_ok();
     if opened { json_res(200, json!({ "ok": true, "copied": cfg!(not(windows)) && stable })) } else {
@@ -862,7 +913,8 @@ fn pick_osu(app: &AppHandle) -> Res {
     } else {
         return json_res(200, json!({ "ok": false, "error": "Esa carpeta no parece la de osu!: tiene que tener osu!.exe o la carpeta Songs (o ser la carpeta de osu!lazer)." }));
     }
-    *INDEX.write().unwrap() = None; // se vuelve a armar con la carpeta nueva
+    // Se vuelve a armar con la carpeta nueva. BUILD: primero termina el que esté armando con la anterior.
+    { let _g = BUILD.lock().unwrap(); *INDEX.write().unwrap() = None; }
     std::thread::spawn(|| { lookup(""); });
     json_res(200, json!({ "ok": true, "osuDir": p.to_string_lossy() }))
 }
@@ -899,19 +951,27 @@ fn is_internal(url: &tauri::Url) -> bool {
 /// La base de mapas publicada (se actualiza sola). Viene partida: data/maps.json, data/maps-2.json…
 /// Se guarda una copia de cada parte para usar sin internet.
 fn maps_db(name: &str) -> Res {
-    let copy = ctx().data.join(name);
+    let (copy, tag) = (ctx().data.join(name), ctx().data.join(format!("{name}.etag")));
+    // Si ya está la última copia, el servidor contesta 304 y no se baja de nuevo (son decenas de MB por apertura).
     let t = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    if let Ok((200, _, body)) = fetch(&format!("{SITE}/data/{name}?t={t}")) {
-        if body.starts_with(b"{") {
-            // Con otro nombre y se renombra al final: si la app se cierra justo ahí, queda la copia anterior entera.
-            let tmp = ctx().data.join(format!("{name}.nuevo"));
-            if fs::write(&tmp, &body).is_ok() { let _ = fs::rename(&tmp, &copy); }
-            return res(200, "application/json", "no-store", body);
+    let mut q = ureq::get(&format!("{SITE}/data/{name}?t={t}")).timeout(Duration::from_secs(60));
+    let saved = fs::read(&copy).ok().filter(|b| b.starts_with(b"{") && b.trim_ascii_end().ends_with(b"}")); // si está cortada, se baja de nuevo
+    if saved.is_some() { if let Ok(t) = fs::read_to_string(&tag) { q = q.set("If-None-Match", &t); } }
+    if let Ok(r) = q.call() {
+        if r.status() == 200 {
+            let etag = r.header("ETag").map(str::to_string);
+            if let Some(body) = read_body(r).ok().filter(|b| b.starts_with(b"{")) {
+                // Con otro nombre y se renombra al final: si la app se cierra justo ahí, queda la copia anterior entera.
+                let tmp = ctx().data.join(format!("{name}.nuevo"));
+                let _ = fs::remove_file(&tag);
+                if fs::write(&tmp, &body).is_ok() && fs::rename(&tmp, &copy).is_ok() { if let Some(e) = etag { let _ = fs::write(&tag, e); } }
+                return res(200, "application/json", "no-store", body);
+            }
         }
     }
-    match fs::read(&copy) {
-        Ok(b) => res(200, "application/json", "no-store", b),
-        Err(_) => json_res(503, json!({ "error": "No pude bajar la base de mapas." })),
+    match saved {
+        Some(b) => res(200, "application/json", "no-store", b),
+        None => json_res(503, json!({ "error": "No pude bajar la base de mapas." })),
     }
 }
 
@@ -933,7 +993,10 @@ fn handle(app: &AppHandle, req: &Request<Vec<u8>>) -> Res {
     if file.contains("..") { return empty(403); }
     // Archivos de la página: dentro del programa (versión instalada) o en web/ (mientras se programa).
     if let Some(a) = app.asset_resolver().get(file.clone()) {
-        return res(200, &a.mime_type, "no-store", a.bytes);
+        let mut r = res(200, &a.mime_type, "no-store", a.bytes);
+        // Qué puede cargar la página (tauri.conf.json, "csp"): Tauri le agrega los hashes de los scripts de index.html.
+        if let Some(v) = a.csp_header.and_then(|c| c.parse().ok()) { r.headers_mut().insert("Content-Security-Policy", v); }
+        return r;
     }
     let disk = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("web").join(&file);
     if cfg!(debug_assertions) && disk.is_file() { return send_file(req, &disk, "no-store"); }
@@ -959,6 +1022,10 @@ fn main() {
     #[cfg(windows)]
     let app = app.plugin(tauri_plugin_single_instance::init(|app, _, _| background::show(app)))
         .on_window_event(|w, e| if let tauri::WindowEvent::CloseRequested { api, .. } = e { background::on_close(w, api) });
+    #[cfg(target_os = "linux")]
+    let app = app.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        if let Some(w) = app.get_webview_window("main") { let _ = w.unminimize(); let _ = w.show(); let _ = w.set_focus(); }
+    }));
     app.plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -969,6 +1036,7 @@ fn main() {
         .setup(|app| {
             let data = app.path().app_data_dir()?;
             fs::create_dir_all(&data)?;
+            if let Some(d) = downloads_dir(app.handle()) { let _ = fs::remove_dir_all(d); } // las descargas de la vez anterior
             let osu = find_osu_dir(&data);
             *OSU.write().unwrap() = osu;
             *LAZER.write().unwrap() = settings(&data)["lazerDir"].as_str().map(PathBuf::from).filter(|d| looks_like_lazer(d));
@@ -1075,5 +1143,42 @@ mod tests_archivos {
         assert_eq!(send_file(&req, &dir.join("a...b.mp3"), "no-store").status(), 200);
         assert_eq!(send_file(&req, &dir.join("sub"), "no-store").status(), 404); // una carpeta no es un archivo
         fs::remove_dir_all(&base).unwrap();
+    }
+    #[test]
+    fn la_cancion_se_encuentra_como_en_windows() {
+        let d = std::env::temp_dir().join(format!("sensei-audio-{}", std::process::id()));
+        fs::create_dir_all(d.join("SFX")).unwrap();
+        for f in ["audio.mp3", "SFX/a...b.mp3"] { fs::write(d.join(f), b"x").unwrap(); }
+        let ok = [inside(&d, "Audio.MP3"), inside(&d, "sfx\\A...b.mp3"), inside(&d, "./audio.mp3")].iter().all(Option::is_some);
+        let bad = [inside(&d, "..\\x"), inside(&d, "../../etc/hostname"), inside(&d, "/etc/hostname"), inside(&d, "no.mp3")].iter().all(Option::is_none);
+        let req = Request::builder().header("range", "bytes=50-60").body(vec![]).unwrap();
+        let range = send_file(&req, &d.join("audio.mp3"), "no-store").status();
+        fs::remove_dir_all(&d).unwrap();
+        assert!(ok && bad);
+        assert_eq!(range, 416);
+    }
+    #[test]
+    fn carpeta_de_mapas_y_lazer_movidos() {
+        let d = std::env::temp_dir().join(format!("sensei-dirs-{}", std::process::id()));
+        fs::create_dir_all(d.join("Otra/Mapas")).unwrap();
+        assert_eq!(songs_of(&d), d.join("Songs"));
+        fs::write(d.join("osu!.cfg"), "BeatmapDirectory = Mal").unwrap();
+        fs::write(d.join("osu!.ana.cfg"), "Volume = 1\r\nBeatmapDirectory = Otra\\Mapas\r\n").unwrap();
+        let songs = songs_of(&d);
+        fs::write(d.join("osu!.ana.cfg"), format!("BeatmapDirectory = Z:{}\r\n", d.join("Otra/Mapas").display()).replace('/', "\\")).unwrap();
+        if cfg!(unix) { assert_eq!(songs_of(&d), d.join("Otra/Mapas")); } // Z: de Wine
+        assert_eq!(moved_lazer(&d), None);
+        fs::write(d.join("storage.ini"), format!("FullPath = {}\n", d.join("Otra").display())).unwrap();
+        let lazer = moved_lazer(&d);
+        fs::remove_dir_all(&d).unwrap();
+        assert_eq!((songs, lazer), (d.join("Otra/Mapas"), Some(d.join("Otra"))));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn ruta_que_no_es_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        let p = Path::new(std::ffi::OsStr::from_bytes(b"/r/a\xff.osr"));
+        assert_eq!(unhex(&hex(p.as_os_str().as_encoded_bytes())).as_deref(), Some(p));
+        assert_eq!(unhex("abc"), None);
     }
 }

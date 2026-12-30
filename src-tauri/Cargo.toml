@@ -17,11 +17,11 @@ ureq = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-updater = "2"
+tauri-plugin-single-instance = "2"
 
 # Segundo plano: ícono al lado del reloj, una sola ventana y aviso de descanso
 [target.'cfg(windows)'.dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
-tauri-plugin-single-instance = "2"
 tauri-winrt-notification = "0.7"
 
 # md5 de miles de mapas: las librerías optimizadas también mientras se programa

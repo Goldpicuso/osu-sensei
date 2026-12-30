@@ -91,16 +91,16 @@ const trait = (m, t) => (t === 'speedShare' ? 1 - (m.style.aimShare ?? 0.5) // m
 
 // Percentil (0-1) de cada rasgo de cada mapa dentro de la base: "este mapa tiene más streams que el 90% de los mapas".
 export function buildPercentiles(db) {
-  const pct = new Map(db.map((m) => [m, {}]));
+  const rows = db.map(() => ({}));
   for (const t of TRAITS) {
-    const sorted = db.map((m) => trait(m, t)).sort((a, b) => a - b);
-    for (const m of db) {
+    const v = Float64Array.from(db, (m) => trait(m, t)), sorted = v.slice().sort();
+    v.forEach((x, k) => {
       let lo = 0, hi = sorted.length;
-      while (lo < hi) { const mid = (lo + hi) >> 1; if (sorted[mid] < trait(m, t)) lo = mid + 1; else hi = mid; }
-      pct.get(m)[t] = lo / sorted.length;
-    }
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (sorted[mid] < x) lo = mid + 1; else hi = mid; }
+      rows[k][t] = lo / sorted.length;
+    });
   }
-  return pct;
+  return new Map(db.map((m, k) => [m, rows[k]]));
 }
 
 // Nivel en estrellas que conviene usar como referencia según qué tan bien salió el replay.

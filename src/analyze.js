@@ -271,7 +271,7 @@ export function analyze(score, beatmap, replayInfo = {}) {
   const classic = (extra?.mods ?? []).some((m) => m.acronym === 'CL');
   // Mods que mueven las notas, cambian la dificultad a mano, varían la velocidad o juegan solos: el replay no coincide
   // con el mapa que tenemos y saldría lleno de misses que no fueron.
-  const bad = extra?.mods?.length ? extra.mods.map((m) => String(m.acronym)).filter((a) => ODD_MODS.has(a)) : [raw & 128 && 'RX', raw & 8192 && 'AP'].filter(Boolean);
+  const bad = extra?.mods?.length ? extra.mods.map((m) => String(m.acronym)).filter((a) => ODD_MODS.has(a)) : [raw & 128 && 'RX', raw & 8192 && 'AP', raw & (1 << 23) && 'TP'].filter(Boolean);
   if (bad.length) {
     const tpl = 'Este replay usa {m}. Ese mod cambia el mapa o la forma de jugar y todavía no lo puedo analizar bien: no lo sumo a tu historial.', m = bad.join(' + ');
     throw Object.assign(new Error(tpl.replace('{m}', m)), { tr: [tpl, { m }] });

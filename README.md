@@ -43,6 +43,8 @@ Made by **[GoldPicuso](https://osu.ppy.sh/users/GoldPicuso)**. If it helped you,
 
 Russian translation by **qwizzy** — thank you! 🇷🇺
 
+Linux testing, bug reports and code by **[Dominiozzz](https://github.com/Dominiozzz)**, and feedback by **Guareni** — thank you! 💜
+
 Fan-made project, **not affiliated with osu! or ppy**. Map downloads come from the [osu.direct](https://osu.direct) mirror; beatmap covers and previews belong to their owners.
 
 © 2026 GoldPicuso. All rights reserved.

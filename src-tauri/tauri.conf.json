@@ -9,7 +9,18 @@
   "app": {
     "windows": [],
     "security": {
-      "csp": null
+      "csp": {
+        "default-src": "'none'",
+        "script-src": "'self' 'wasm-unsafe-eval'",
+        "style-src": "'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src": "https://fonts.gstatic.com",
+        "img-src": "'self' blob: data: https://*.ppy.sh",
+        "media-src": "'self' blob: https://*.ppy.sh",
+        "connect-src": "'self' https://osu.direct https://*.osu.direct",
+        "base-uri": "'none'",
+        "form-action": "'none'"
+      },
+      "dangerousDisableAssetCspModification": ["style-src"]
     }
   },
   "bundle": {
@@ -48,6 +59,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU1N0RDQTY0RThCNzMyNDEKUldSQk1yZm9aTXA5VlN1QTNMNmlRZ1l3ekwzdm5DajkrUVBhbGVTS1FYSm0ra2RsNnVxazEyS3gK",
       "endpoints": [
+        "https://github.com/Goldpicuso/osu-sensei/releases/latest/download/latest.json",
         "https://github.com/Goldpicuso/osu-coach/releases/latest/download/latest.json"
       ],
       "windows": {

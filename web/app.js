@@ -527,9 +527,20 @@
   // ---------- exportar / importar tus datos (historial, plan, nivel, marcas, pack...) ----------
   // Todo vive en este navegador o en la app; con esto se pasa de uno a otro, o a otra compu. Nada va a ningún servidor.
   const DATA_PREFIX = 'osu-coach-';
+  const ownData = (k) => k.startsWith(DATA_PREFIX) && !k.startsWith('osu-coach-login');
+  // Lo importado termina dentro del HTML: solo los textos que pasan por esc() pueden traer <, >, comillas o &.
+  const FREE_TEXT = new Set(['title', 'artist', 'version', 'creator', 'name', 'text', 'username', 'fi']);
+  const plain = (v, k, note) => (typeof v === 'string' ? (FREE_TEXT.has(k) || (note && k === 'n') ? v : v.replace(/[<>"'`&]/g, ''))
+    : Array.isArray(v) ? v.map((x) => plain(x, '', note))
+    : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([p, x]) => [plain(p), plain(x, p, note)])) : v);
+  const cleanData = (k, s) => {
+    let v = null;
+    try { v = JSON.parse(s); } catch { /* texto suelto */ }
+    return v && typeof v === 'object' ? JSON.stringify(plain(v, '', k === FAV_KEY)) : plain(String(s));
+  };
   $('#dataExport').onclick = async () => {
     const data = {};
-    for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith(DATA_PREFIX) && k !== 'osu-coach-login') data[k] = localStorage.getItem(k); }
+    for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (ownData(k)) data[k] = localStorage.getItem(k); }
     const body = JSON.stringify({ app: 'osu!sensei', version: 1, date: new Date().toISOString(), data });
     if (state.desktop) { // la app no baja archivos como un navegador: elige dónde guardarlo
       const r = await fetch(apiUrl('savedata'), { method: 'POST', body }).then((x) => x.json()).catch(() => ({}));
@@ -546,11 +557,19 @@
     if (!f) return;
     let j = null;
     try { j = JSON.parse(await f.text()); } catch { /* no es JSON */ }
-    if (j?.app !== 'osu!sensei' || typeof j.data !== 'object') { notify(t('Ese archivo no es de osu!sensei.'), 5000); return; }
-    const keys = Object.keys(j.data).filter((k) => k.startsWith(DATA_PREFIX) && k !== 'osu-coach-login');
+    if (j?.app !== 'osu!sensei' || !j.data || typeof j.data !== 'object') { notify(t('Ese archivo no es de osu!sensei.'), 5000); return; }
+    const keys = Object.keys(j.data).filter(ownData);
     if (!confirm(t('Esto reemplaza tus datos de acá (historial, plan, nivel y marcas) por los del archivo del {d}. ¿Seguimos?', { d: new Date(j.date).toLocaleDateString(window.I18N.lang) }))) return;
-    for (let i = localStorage.length - 1; i >= 0; i--) { const k = localStorage.key(i); if (k.startsWith(DATA_PREFIX) && k !== 'osu-coach-login' && k !== 'osu-coach-lang') localStorage.removeItem(k); }
-    for (const k of keys) localStorage.setItem(k, j.data[k]);
+    const old = Object.keys(localStorage).filter(ownData).map((k) => [k, localStorage.getItem(k)]);
+    try {
+      for (const [k] of old) if (k !== 'osu-coach-lang') localStorage.removeItem(k);
+      for (const k of keys) localStorage.setItem(k, cleanData(k, j.data[k]));
+    } catch { // sin lugar: vuelve todo a como estaba
+      for (const k of keys) localStorage.removeItem(k);
+      for (const [k, v] of old) localStorage.setItem(k, v);
+      notify(t('No hay lugar para importar esos datos: quedó todo como estaba.'), 6000);
+      return;
+    }
     location.reload();
   };
 
@@ -602,13 +621,16 @@
     return { rep, bm, ...r };
   }
 
+  let openSeq = 0; // solo se muestra el último replay que se pidió abrir
   async function openReplay(bytes, label = '') {
+    const seq = ++openSeq;
     if (location.hash !== '#/analizar') location.hash = '#/analizar';
     state.viewer?.destroy(); state.viewer = null;
     const out = $('#a-result');
     $('#a-start').hidden = true;
     out.innerHTML = `<div class="loading"><div class="spin"></div>${t('Analizando {x}…', { x: esc(label) })}</div>`;
     window.scrollTo({ top: 0 });
+    loadDb().catch(() => {}); // que la base se vaya cargando mientras se analiza
     try {
       const { rep, bm, analysis, viewer, audioFile } = await readAndAnalyze(bytes);
       viewer.audio = bm.audio ? (bm.audio.startsWith('/') ? API + bm.audio : bm.audio) : null;
@@ -619,11 +641,15 @@
       const sections = recs(db, L.collectWeaknesses([analysis]), { ...L.playerLevel(analysis), sp: isMe(rep.player) ? mySp() : null, own: isMe(rep.player) }, [analysis.md5], true, null, normMods(analysis.map.rate > 1 ? 'DT' + (analysis.map.mods ?? '') : analysis.map.mods));
       const vs = vsAverage(rep, analysis); // antes de guardarlo, así no se compara consigo mismo
       histAdd([[rep, analysis]]);
+      if (seq !== openSeq) return false;
       renderAnalysis({ analysis, viewer, sections, vs, rep });
+      return true;
     } catch (e) {
+      if (seq !== openSeq) return false;
       out.innerHTML = `<div class="error">${t('No pude analizar este replay: {x}', { x: esc(e.message) })}</div><p style="text-align:center"><button class="btn" id="aBack">${t('← Abrir otro')}</button></p>`;
       $('#aBack').onclick = () => { out.innerHTML = ''; $('#a-start').hidden = false; };
       console.error(e);
+      return false;
     }
   }
 
@@ -814,7 +840,8 @@
   // ---------- tarjetas de mapa ----------
   // ---------- pack de mapas (se guarda en el navegador) ----------
   const cardMaps = new Map(); // md5 -> mapa (para los botones de las tarjetas)
-  let pack = JSON.parse(localStorage.getItem('osu-coach-pack') || '[]');
+  let pack = [];
+  try { pack = JSON.parse(localStorage.getItem('osu-coach-pack') || '[]').filter((p) => p?.setId); } catch { /* dañado: se empieza de nuevo */ }
   const packHas = (m) => pack.some((p) => p.setId === m.setId);
   function savePack() {
     localStorage.setItem('osu-coach-pack', JSON.stringify(pack));
@@ -1059,7 +1086,7 @@
   const writeFavs = () => { try { localStorage.setItem(FAV_KEY, JSON.stringify(favs)); return true; } catch { notify(t('No hay lugar para guardar más favoritos en este navegador.'), 6000); return false; } };
   // El mapa sin mods: de la base, de la tarjeta, o calculado de su .osu (uno que analizaste y no está en la base).
   async function favMap(md5) {
-    const c = cardMaps.get(md5), m = state.db?.byMd5.get(md5) ?? c?.nm ?? c;
+    const c = cardMaps.get(md5), db = state.db ?? (c ? null : await loadDb().catch(() => null)), m = db?.byMd5.get(md5) ?? c?.nm ?? c;
     if (m) return m;
     const b = await getBeatmap(md5);
     return L.mapInfoFromOsu(b.osu, { md5, beatmapId: b.beatmapId, setId: b.setId });
@@ -1465,7 +1492,7 @@
     await rpOpen(bytes, s.m.title, x.e, 'snipe', t('← Volver al snipe'));
   }
   async function rpOpen(bytes, title, dead, back, label) {
-    await openReplay(bytes, title);
+    if (!(await openReplay(bytes, title)) || $('#view-analizar').hidden) return;
     const v = state.viewer, box = $('#a-result .viewer');
     if (!v || !box) return;
     box.insertAdjacentHTML('beforebegin', `<div class="colbar snback"><a class="btn" href="#/perfil/${back}">${label}</a>${dead != null ? `<button class="btn" id="snDeath">💀 ${t('Ver dónde morí')}</button>` : ''}</div>`);
@@ -2369,7 +2396,7 @@
 
     setupCompare(D);
     $('#aHelp').onclick = () => showGuide('analizar'); firstGuide('analizar', '#aHelp');
-    $('#aNew').onclick = () => { state.viewer?.destroy(); state.viewer = null; $('#a-result').innerHTML = ''; $('#a-start').hidden = false; };
+    $('#aNew').onclick = () => { openSeq++; state.viewer?.destroy(); state.viewer = null; $('#a-result').innerHTML = ''; $('#a-start').hidden = false; };
     drawTimeline(A);
     setupViewer(D.viewer, A);
   }
@@ -2968,11 +2995,10 @@
       // Quedan las últimas 3 en memoria.
       for (const [id, p] of [...setAudio].slice(0, -2)) { setAudio.delete(id); p.then((u) => URL.revokeObjectURL(u)).catch(() => {}); }
       setAudio.set(setId, (async () => {
-        for (let k = 0; k < 50 && !window.fflate; k++) await new Promise((r) => setTimeout(r, 200)); // el lector de .zip carga aparte
         if (!window.fflate) throw new Error('sin lector de zip');
         const r = await fetch(mirror(setId));
         if (!r.ok) throw new Error(`espejo: ${r.status}`);
-        const want = file.toLowerCase();
+        const want = file.toLowerCase().replace(/\\/g, '/');
         const unz = fflate.unzipSync(new Uint8Array(await r.arrayBuffer()), { filter: (f) => f.name.toLowerCase() === want });
         const data = Object.values(unz)[0];
         if (!data) throw new Error('el .osz no trae la canción');
@@ -2984,10 +3010,11 @@
   }
 
   let localUrl = null; // solo la del replay abierto: se libera al abrir otro
-  async function localAudio(src) {
+  async function localAudio(src, alive) {
     const r = await fetch(src);
     if (!r.ok) throw new Error(`audio: ${r.status}`);
     const b = await r.blob();
+    if (!alive()) return null; // ya se abrió otro replay: no tocar su canción
     if (localUrl) URL.revokeObjectURL(localUrl);
     return (localUrl = URL.createObjectURL(b));
   }
@@ -3015,7 +3042,7 @@
     state.viewer = viewer;
     if (V.setId) viewer.setBackground(cover(V.setId));
     // En la app, la canción de tu carpeta se carga primero en memoria: el navegador del AppImage no reproduce desde coach://.
-    const local = state.desktop && V.audio ? localAudio(V.audio) : null, web = () => mirrorAudio(V.setId, V.audioFile);
+    const local = state.desktop && V.audio ? localAudio(V.audio, () => state.viewer === viewer) : null, web = () => mirrorAudio(V.setId, V.audioFile);
     const song = local ? (V.setId && V.audioFile ? local.catch(web) : local) : !V.audio && V.setId && V.audioFile ? web() : null;
     if (song) {
       song
@@ -3156,6 +3183,7 @@
     $('#skinColors').checked = skinColors;
     $('#skinBtn').onclick = (e) => { e.stopPropagation(); menu.classList.toggle('open'); };
     $('#skinFolder').onclick = () => $('#skinDirInput').click();
+    if (state.desktop && /Linux/.test(navigator.platform)) $('#skinFolder').hidden = true; // WebKitGTK no deja elegir carpetas; tus skins ya salen arriba
     $('#skinOsk').onclick = () => $('#skinOskInput').click();
     $('#skinDirInput').onchange = (e) => e.target.files.length && apply(OsuSkin.fromFileList(e.target.files), 'skin');
     $('#skinOskInput').onchange = (e) => e.target.files[0] && apply(OsuSkin.fromOsk(e.target.files[0]), e.target.files[0].name);
@@ -3201,6 +3229,23 @@
     if (files.length) runComplete(files.map((f) => ({ name: f.name, load: () => f.arrayBuffer() })), files.length);
   };
 
+  // Encabezado de un .osr sin descomprimir la partida. key: la misma partida puede estar en Data\r y exportada en Replays.
+  function replayHead(buf) {
+    const b = new Uint8Array(buf);
+    let o = 5; // modo (1) + versión (4)
+    const str = () => {
+      if (b[o++] !== 11) return '';
+      let n = 0, sh = 0, c;
+      do { c = b[o++]; n |= (c & 127) << sh; sh += 7; } while (c & 128 && sh < 28);
+      o += n;
+      return new TextDecoder().decode(b.subarray(o - n, o));
+    };
+    const md5 = str(), player = str(); str();
+    const score = b.subarray(o, o += 23); // 300, 100, 50, geki, katu, miss, puntaje, combo, perfecto y mods
+    str(); // barra de vida; después viene la fecha
+    return { mode: b[0], player, key: [md5, player, score, b.subarray(o, o + 8)].join('|') };
+  }
+
   async function runComplete(items, max = cN) {
     const prog = $('#cProg'), bar = $('div', prog), status = $('#cStatus'), out = $('#c-result');
     prog.hidden = false; out.innerHTML = '';
@@ -3215,29 +3260,30 @@
       if (i % 4 === 0) await tick();
       try {
         const bytes = await items[i].load();
-        const rep = await L.readReplay(bytes);
-        if (rep.ruleset !== 0 || !rep.score.replay?.frames?.length) { skipped++; continue; }
-        const key = `${rep.md5}|${rep.player}|${rep.score.info.totalScore}|${+new Date(rep.score.info.date)}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        read.push({ rep, bytes, name: items[i].name });
+        const h = replayHead(bytes);
+        if (h.mode !== 0 || !h.player) { skipped++; continue; }
+        if (seen.has(h.key)) continue;
+        seen.add(h.key);
+        read.push({ player: h.player, bytes, name: items[i].name });
       } catch { skipped++; }
     }
     const counts = {};
-    for (const r of read) counts[r.rep.player] = (counts[r.rep.player] || 0) + 1;
+    for (const r of read) counts[r.player] = (counts[r.player] || 0) + 1;
     const player = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0];
     // 2) analizar los de ese jugador hasta llegar a N
-    const todo = read.filter((r) => r.rep.player === player);
+    const todo = read.filter((r) => r.player === player);
     const mine = [];
     for (let i = 0; i < todo.length && mine.length < max; i++) {
       status.textContent = t('Analizando {i} de {n}…', { i: mine.length + 1, n: Math.min(max, todo.length) });
       bar.style.width = `${30 + (mine.length / Math.min(max, todo.length)) * 70}%`;
       await tick();
       try {
-        const bm = await getBeatmap(todo[i].rep.md5);
-        const { analysis } = L.analyzeReplay(todo[i].rep, bm.osu);
+        const rep = await L.readReplay(todo[i].bytes);
+        if (!rep.score.replay?.frames?.length) { skipped++; continue; }
+        const bm = await getBeatmap(rep.md5);
+        const { analysis } = L.analyzeReplay(rep, bm.osu);
         state.replays.set(todo[i].name, todo[i].bytes);
-        mine.push({ a: analysis, name: todo[i].name, player, rep: todo[i].rep });
+        mine.push({ a: analysis, name: todo[i].name, player, rep });
       } catch { skipped++; }
     }
     bar.style.width = '100%';
@@ -3359,8 +3405,15 @@
     fillLevel();
     if (similarState.ready) return renderSimilar();
     similarState.ready = true;
+    if ($('#k-result [data-dbretry]')) $('#k-result').innerHTML = '';
     $('#p-result').innerHTML = `<div class="muted" style="font-weight:700;margin:4px 0 12px">${t('Cargando la base de mapas…')}</div>${skeletonCards(6)}`;
-    const db = await loadDb();
+    let db;
+    try { db = await loadDb(); } catch {
+      similarState.ready = false; // así se puede volver a intentar
+      $('#p-result').innerHTML = $('#k-result').innerHTML = `<div class="empty">${t('No pude cargar la base de mapas. Probá de nuevo en un rato.')}<p style="margin:12px 0 0"><button type="button" class="btn pri" data-dbretry>${t('Reintentar')}</button></p></div>`;
+      $$('[data-dbretry]').forEach((b) => { b.onclick = () => initSimilar(); });
+      return;
+    }
     similarState.pool = db.ranked.length ? db.all : db.all;
     const base = similarState.pool.filter((m) => !isLow(m)); // escalas de siempre (3.5★+), así los parecidos no cambian
     similarState.scales = L.buildScales(base.length ? base : similarState.pool);
@@ -3408,7 +3461,7 @@
   const SKILLS = SKILL_GROUPS.flatMap(([, ids]) => ids);
   // Hasta que carga la base de mapas, el botón no recarga la página: avisa que espere.
   let skillPending = false;
-  $('#kForm').onsubmit = (e) => { e.preventDefault(); skillPending = true; $('#k-result').innerHTML = `<div class="muted" style="font-weight:700;margin:12px 0">${t('Cargando la base de mapas…')}</div>`; };
+  $('#kForm').onsubmit = (e) => { e.preventDefault(); skillPending = true; $('#k-result').innerHTML = `<div class="muted" style="font-weight:700;margin:12px 0">${t('Cargando la base de mapas…')}</div>`; if (!similarState.ready) initSimilar(); };
   let skillTyped = false; // si ya escribiste tu nivel, no se pisa
   // Nivel: el de tus últimos análisis (replay, análisis completo o perfil), si hay.
   let skillMods = ''; // '' (sin mods), 'HD', 'HR', 'DT', 'HDHR', 'HDDT'
@@ -4552,7 +4605,7 @@
     const m = location.hash.match(/[?&]login=([\w-]+)/);
     // Solo si el inicio de sesión lo empezaste acá hace poco: un link que te pasan no puede cambiarte el usuario.
     let asked = 0;
-    try { asked = Number(localStorage.getItem(LOGIN_AT)) || 0; localStorage.removeItem(LOGIN_AT); } catch { /* sin guardado no hay sesión */ }
+    try { asked = Number(localStorage.getItem(LOGIN_AT)) || 0; if (m) localStorage.removeItem(LOGIN_AT); } catch { /* sin guardado no hay sesión */ }
     if (m && Date.now() - asked > 15 * 6e4) {
       loginMsg = t('No se pudo iniciar sesión con osu!. Probá de nuevo.');
       history.replaceState(null, '', '#/perfil');
@@ -4560,6 +4613,7 @@
       try {
         const bin = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'));
         me = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0))));
+        if (!Number.isSafeInteger(me?.id) || typeof me.username !== 'string' || !/^https:\/\/([\w-]+\.)?ppy\.sh\//.test(me.avatar ?? 'https://a.ppy.sh/')) throw new Error('login');
         localStorage.setItem(LOGIN_KEY, JSON.stringify(me));
         localStorage.setItem('osu-coach-user', me.username);
       } catch { me = null; }

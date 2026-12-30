@@ -4613,7 +4613,8 @@
       try {
         const bin = atob(m[1].replace(/-/g, '+').replace(/_/g, '/'));
         me = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0))));
-        if (!Number.isSafeInteger(me?.id) || typeof me.username !== 'string' || !/^https:\/\/([\w-]+\.)?ppy\.sh\//.test(me.avatar ?? 'https://a.ppy.sh/')) throw new Error('login');
+        if (!Number.isSafeInteger(me?.id) || typeof me.username !== 'string') throw new Error('login');
+        if (!/^https:\/\/([\w-]+\.)?ppy\.sh\//.test(me.avatar)) me.avatar = ''; // sin foto, o de otro sitio: se entra igual
         localStorage.setItem(LOGIN_KEY, JSON.stringify(me));
         localStorage.setItem('osu-coach-user', me.username);
       } catch { me = null; }

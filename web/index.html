@@ -172,9 +172,10 @@
     <div id="skillLv"></div>
     <div class="seg subtabs" id="mapTabs">
       <a class="btn" href="#/habilidad" data-sub="habilidad" data-t>Por habilidad</a>
-      <a class="btn" href="#/parecidos" data-sub="parecidos" data-t>Parecidos</a>
+      <a class="btn" href="#/parecidos" data-sub="parecidos" data-t>Todos y parecidos</a>
       <a class="btn" href="#/plan" data-sub="plan" data-t>Plan de práctica</a>
       <a class="btn" href="#/empezar" data-sub="empezar" data-t>Empezando</a>
+      <button type="button" class="btn rndbtn" id="rndMap" data-t>🎲 Sorprendeme</button>
     </div>
     <section id="sub-habilidad" hidden>
       <h2 data-t>Buscar por habilidad <small>mapas para entrenar algo puntual, a tu nivel</small></h2>
@@ -197,7 +198,7 @@
       <div id="k-result"></div>
     </section>
     <section id="sub-parecidos" hidden>
-      <h2 data-t>Mapas parecidos <small>elegí uno o varios mapas y filtrá</small></h2>
+      <h2 id="pTitle" data-t>Mapas parecidos <small>elegí uno o varios mapas y filtrá</small></h2>
       <div class="searchbar" id="pSearch">
         <span id="pRefs" style="display:contents"></span>
         <input id="pInput" data-t-attr="placeholder" placeholder="Buscá un mapa por nombre, artista o dificultad…" autocomplete="off">

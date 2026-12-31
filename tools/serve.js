@@ -29,16 +29,28 @@ const types = {
 
 // ---------- datos ----------
 let index = null; // md5 -> ruta del .osu
-let indexing = null;
-const refreshIndex = () => (indexing ??= buildIndex(join(OSU, 'Songs')).then((m) => { index = m; indexing = null; console.log(`Mapas locales: ${m.size}`); }));
+let indexing = null, indexedAt = 0;
+const refreshIndex = () => (indexing ??= buildIndex(join(OSU, 'Songs')).then((m) => { index = m; indexedAt = Date.now(); indexing = null; console.log(`Mapas locales: ${m.size}`); }));
 if (!process.env.STATIC) refreshIndex();
 
 const loadJson = async (f) => { try { return JSON.parse(await readFile(new URL(`../cache/${f}`, import.meta.url), 'utf8')); } catch { return {}; } };
 let rankedCache = null, rankedAt = 0;
+// La base publicada que quedó en dist/ (al publicar se baja la última), si es más nueva que la de cache/.
+async function publishedList(local) {
+  const at = (p) => stat(new URL(`../${p}`, import.meta.url)).then((x) => x.mtimeMs, () => 0);
+  if ((await at('dist/data/maps-100.json')) <= (await at('cache/ranked-maps.json'))) return null;
+  const read = async (p) => JSON.parse(await readFile(new URL(`../dist/${p}`, import.meta.url), 'utf8'));
+  const { decodeMaps, partRows } = await import('../web/src/lib.js'), first = await read('data/maps-100.json'), rows = partRows(first, first.fields);
+  for (const p of first.more ?? []) rows.push(...partRows(await read(p), first.fields));
+  const maps = decodeMaps({ ...first, maps: rows }), seen = new Set(maps.map((m) => m.md5));
+  for (const m of maps) m.owned = !!local[m.md5] || !!index?.has(m.md5);
+  return { maps, localOnly: Object.values(local).filter((m) => m && !seen.has(m.md5)).map((m) => ({ ...m, owned: true })), tagNames: first.tagNames };
+}
 async function rankedList() {
   if (rankedCache && Date.now() - rankedAt < 60000) return rankedCache;
+  const local = await loadJson('maps.json'), pub = await publishedList(local);
+  if (pub) { rankedAt = Date.now(); return (rankedCache = pub); }
   const ranked = await loadJson('ranked-maps.json');
-  const local = await loadJson('maps.json');
   const pp = await loadJson('pp.json');
   const apiList = (await loadJson('ranked-list.json')).maps ?? {};
   const owned = new Set(Object.keys(local));
@@ -58,7 +70,8 @@ async function rankedList() {
 async function findBeatmap(md5) {
   if (!index) await (indexing ?? refreshIndex());
   let path = index.get(md5);
-  if (!path) { await refreshIndex(); path = index.get(md5); } // quizás bajaste el mapa recién
+  // Quizás bajaste el mapa recién. Revisar Songs tarda ~10 s: como mucho cada 10 minutos (la ficha pide mapas que no tenés).
+  if (!path && Date.now() - indexedAt > 6e5) { await refreshIndex(); path = index.get(md5); }
   if (path) {
     const text = await readFile(path, 'utf8');
     const audioOk = extname(path) === '.osu'; // en Songs la música está al lado; en lazer, no por ahora

@@ -60,7 +60,7 @@
   // App de escritorio: los demás links de afuera (Discord, Ko-fi, osu.ppy.sh...) se abren en tu navegador.
   document.addEventListener('click', (e) => {
     const a = e.target.closest('a[href^="http"]');
-    if (!a || !state.desktop || e.defaultPrevented) return;
+    if (!a || !state.desktop || e.defaultPrevented || a.dataset.sheet) return; // los que abren la ficha no salen de la app
     e.preventDefault();
     fetch(apiUrl(`open?url=${encodeURIComponent(a.href)}`), POST).then((r) => r.json())
       .then((r) => { if (!r.ok) notify(err(r.error) || t('No se pudo abrir el link.')); })
@@ -102,9 +102,17 @@
   const LOW = 3.5;
   const isLow = (m) => (m.nm ?? m).stars < LOW;
   // Percentil de cada rasgo, aparte para los mapas fáciles y para el resto: "más streams que el 90%" de los de su grupo.
+  // Se calculan recién cuando hacen falta, y los del resto no se repiten cuando llegan los fáciles (tarda medio segundo).
+  let pctHi = null;
   function bandPct(list) {
-    const lo = list.filter(isLow), hi = list.filter((m) => !isLow(m));
-    return new Map([...(hi.length ? L.buildPercentiles(hi) : []), ...(lo.length ? L.buildPercentiles(lo) : [])]);
+    const lo = list.filter(isLow), hi = list.filter((m) => !isLow(m)), keep = pctHi;
+    let a = keep?.n === hi.length && keep.first === hi[0] ? keep.map : null, b = null;
+    const get = (m) => {
+      if (isLow(m)) { if (!lo.length) return undefined; return (b ??= L.buildPercentiles(lo)).get(m); }
+      if (!a) { a = L.buildPercentiles(hi); pctHi = { n: hi.length, first: hi[0], map: a }; }
+      return a.get(m);
+    };
+    return { get, has: (m) => get(m) !== undefined };
   }
   // local: hay acceso a tu carpeta de osu! (serve.js o la app de escritorio). desktop: es la app de escritorio,
   // que usa la base publicada y los servidores publicados para lo que no está en tu PC.
@@ -197,8 +205,12 @@
   }
 
   // ---------- navegación ----------
+  let routed = false;
   function route() {
     let tab = (location.hash.match(/#\/(\w+)/) || [])[1] || 'perfil';
+    // La ficha de un mapa se abre encima de la sección en la que estás (o de Tu perfil, si entraste por el link).
+    if (tab === 'mapa') { sheetFromHash(); if (routed) return; tab = 'perfil'; } else lastHash = location.hash;
+    routed = true;
     // "Mapas" tiene dos partes: #/habilidad y #/parecidos. #/mapas elige una: por habilidad si ya hay un nivel tuyo guardado.
     if (tab === 'mapas') {
       const sub = localStorage.getItem('osu-coach-level') ? 'habilidad' : 'parecidos';
@@ -232,7 +244,7 @@
     if (tab !== 'analizar') state.viewer?.pause();
     $('nav').classList.remove('open'); // menú de pantallas chicas
   }
-  window.addEventListener('hashchange', () => { $('#guide [data-g=close]')?.click(); route(); }); // al cambiar de sección se cierra la guía de la anterior
+  window.addEventListener('hashchange', () => { $('#guide [data-g=close]')?.click(); if (!sheetBack()) route(); }); // al cambiar de sección se cierra la guía de la anterior
   $('#navToggle').onclick = () => $('nav').classList.toggle('open');
 
   // ---------- volumen de las canciones (previews y visor), se recuerda ----------
@@ -318,14 +330,13 @@
 
   // ---------- novedades: una tarjeta que aparece una sola vez por versión ----------
   // Para la próxima versión: cambiá NEWS_V y la lista NEWS (y sus traducciones).
-  const NEWS_V = '0.9', NEWS_KEY = 'osu-coach-news';
+  const NEWS_V = '0.9.5', NEWS_KEY = 'osu-coach-news';
   const NEWS = [
-    ['🎯', 'Snipe: marcá un mapa que no te sale, ponele un objetivo y mirá tus tries hasta lograrlo.'],
-    ['🕒', 'Sesiones: cómo venís jugando, tus hábitos y cuándo conviene descansar.'],
-    ['❤️', 'Favoritos y colecciones: guardá mapas, compartilos por link o traé los de osu! stable.'],
-    ['🔥', 'Entrá en calor: 3 minutos y medio de manos, hombros y foco antes de jugar.'],
-    ['⚡', 'Tu velocidad en BPM, separada por estilo.'],
-    ['💻', 'En la app de Windows: al cerrarla puede quedar en segundo plano y seguir anotando tus partidas.'],
+    ['🗺️', 'Tocá el título de un mapa y se abre su ficha: vista previa con música, qué entrena y si es para vos.'],
+    ['🔎', 'Todos los mapas: lo más nuevo de osu! apenas entrás, con buscador y filtros.'],
+    ['🎲', 'Sorprendeme: un mapa al azar de tu nivel.'],
+    ['⚡', 'HR y DT juntos en todos los buscadores, en tu perfil y en el plan.'],
+    ['🐧', 'La app anda más fluida y segura, sobre todo en Linux. ¡Gracias, Dominiozzz y Guareni!'],
   ];
   function showNews() {
     let seen = null;
@@ -335,7 +346,7 @@
       <button class="x" title="${t('Cerrar')}">✕</button>
       <h3 id="newsH">${t('Novedades de osu!sensei {v}', { v: NEWS_V })}</h3>
       <ul>${NEWS.map(([i, x]) => `<li><span>${i}</span>${t(x)}</li>`).join('')}</ul>
-      <div class="news-b"><a class="btn pri" href="#/perfil" data-newsgo>${t('Ver mi perfil')}</a><button class="btn" data-newsok>${t('Entendido')}</button></div>
+      <div class="news-b"><a class="btn pri" href="#/parecidos" data-newsgo>${t('Ver los mapas')}</a><button class="btn" data-newsok>${t('Entendido')}</button></div>
     </div>`);
     const box = $('#news'), close = () => box.remove();
     $('.x', box).onclick = close; $('[data-newsok]', box).onclick = close; $('[data-newsgo]', box).onclick = close;
@@ -1042,10 +1053,10 @@
     const set = m.setId, id = m.beatmapId;
     if (m.md5) cardMaps.set(m.md5, m);
     return `
-    <div class="map" data-md5="${m.md5 ?? ''}">
+    <div class="map" data-md5="${m.md5 ?? ''}" data-mods="${modTag(m)}">
       <div class="cv" style="background-image:url('${cover(set, 'list@2x')}')">${set ? `<div class="play" data-set="${set}" title="${t('Escuchar')}">▶</div>` : ''}${m.md5 ? favBtn(m.md5) : ''}</div>
       <div class="info">
-        <div class="t">${esc(m.title)}</div>
+        ${m.md5 ? `<button type="button" class="t" data-sheet="${m.md5}" title="${t('Ver la ficha del mapa')}">${esc(m.title)}</button>` : `<div class="t">${esc(m.title)}</div>`}
         <div class="a">${esc(m.artist)}</div>
         <div class="v">[${esc(m.version)}]</div>
         <div class="badges">${modTag(m) ? `<span class="tag mods" title="${esc(t('Estrellas, BPM, AR, OD y CS con {m}', { m: modTag(m) }))}">${modTag(m)}</span>` : ''}${starBadge(m.stars)}${statusTag(m)}${m.owned ? `<span class="tag owned">${t('✓ LO TENÉS')}</span>` : ''}</div>
@@ -1056,7 +1067,7 @@
         <div class="by">${mmss(m.length)} · ${Math.round(m.bpm)} BPM</div>
         ${note ? `<div class="voted">${esc(note)}</div>` : ''}
         ${voted ? `<div class="voted" title="${t('Los jugadores de osu! votaron este mapa con ese tag')}">${t('✓ votado: {x}', { x: esc(voted.split('/').pop()) })}</div>` : ''}
-        ${m.pp?.[ppKey] ? `<div class="pp" title="${t('pp aproximado · sin mods: SS {a}pp / 98% {b}pp · con DT: SS {c}pp / 98% {d}pp', { a: m.pp.nm?.ss, b: m.pp.nm?.[98], c: m.pp.dt?.ss ?? '?', d: m.pp.dt?.[98] ?? '?' })}">≈ <b>${m.pp[ppKey].ss}pp</b> SS${m.pp[ppKey][98] != null ? ` · ${m.pp[ppKey][98]}pp 98%` : ''}${ppKey !== 'nm' ? ` (${ppKey.toUpperCase()})` : ''}</div>` : ''}
+        ${m.pp?.[ppKey] ? `<div class="pp" title="${t('pp aproximado · sin mods: SS {a}pp / 98% {b}pp · con DT: SS {c}pp / 98% {d}pp', { a: m.pp.nm?.ss, b: m.pp.nm?.[98], c: m.pp.dt?.ss ?? '?', d: m.pp.dt?.[98] ?? '?' })}">≈ <b>${m.pp[ppKey].ss}pp</b> SS${m.pp[ppKey][98] != null ? ` · ${m.pp[ppKey][98]}pp 98%` : ''}${ppKey !== 'nm' ? ` (${ppKey === 'hrdt' ? 'DT+HR' : ppKey.toUpperCase()})` : ''}</div>` : ''}
       </div>
       <div class="stats"><span>AR</span>${f1(m.ar)}<span>CS</span>${f1(m.cs)}<span>OD</span>${f1(m.od)}<span>HP</span>${f1(m.hp)}</div>
       <div class="actions">
@@ -1320,7 +1331,7 @@
       if (!refs.length) { notify(t('Esos mapas no están en la base, así que no puedo buscar parecidos.'), 5000); return; }
       setSimMods('');
       const st = refs.map((m) => m.stars);
-      similarState.refs = refs;
+      similarState.refs = refs; similarState.text = $('#pText').value = '';
       similarState.filters.stars = [Math.max(0, r1(Math.min(...st) - 0.3)), r1(Math.max(...st) + 0.3)];
       if (similarState.ready) renderFilters();
       location.hash = '#/parecidos';
@@ -1828,7 +1839,7 @@
       if (!(seen.get(e.md5) ?? []).some((q) => samePlay(p, q, 0.06))) rows.push(p);
     }
     const list = rows.map(([d, md5, acc, mi, mods, f, p, st0]) => {
-      const m = db.byMd5.get(md5), mk = normMods(mods), odd = /EZ|HT/.test(mods) || (/HR/.test(mods) && /DT|NC/.test(mods));
+      const m = db.byMd5.get(md5), mk = normMods(mods), odd = /EZ|HT/.test(mods);
       const st = odd ? null : (m && mapFor(m, mk)?.stars) ?? own.get(`${md5}|${mk}`) ?? (hasDT(mk) || hasHR(mk) ? null : st0);
       return { d, md5, acc, mi, mods, f, p, st, m };
     });
@@ -2748,13 +2759,15 @@
     ...m, nm: m, hr: true, stars: m.pp.hr.stars,
     cs: r2(Math.min(10, m.cs * 1.3)), ar: r2(Math.min(10, m.ar * 1.4)), od: r2(Math.min(10, m.od * 1.4)), hp: r2(Math.min(10, m.hp * 1.4)),
   });
-  // Mods para recomendar: '' (sin mods), 'HD', 'HR', 'DT' (también NC), 'HDHR' o 'HDDT'. DT y HR juntos no:
-  // la base no trae las estrellas de esa combinación. Acepta lo viejo (true = DT) y textos como 'HDNC'.
+  // HR y DT juntos: primero cambia el mapa (HR) y después lo acelera (DT). Las estrellas y el pp SS de los dos vienen en la base.
+  const hrdtMap = (m) => { const h = hrMap(m), d = dtMap(h); return { ...d, nm: m, stars: m.pp.hrdt.stars }; };
+  // Mods para recomendar: '' (sin mods) o los que haya de HD, DT (también NC) y HR, en ese orden: 'HD', 'DTHR', 'HDDTHR'…
+  // Acepta lo viejo (true = DT) y textos como 'HDNC'.
   const normMods = (x) => {
     if (x === true) return 'DT';
     if (!x) return '';
     const s = String(x).toUpperCase();
-    return (s.includes('HD') ? 'HD' : '') + (/DT|NC/.test(s) ? 'DT' : s.includes('HR') ? 'HR' : '');
+    return (s.includes('HD') ? 'HD' : '') + (/DT|NC/.test(s) ? 'DT' : '') + (s.includes('HR') ? 'HR' : '');
   };
   const hasDT = (mk) => normMods(mk).includes('DT'), hasHR = (mk) => normMods(mk).includes('HR'), hasHD = (mk) => normMods(mk).includes('HD');
   const lvMods = (lv) => normMods(lv?.mods ?? lv?.dt);
@@ -2763,11 +2776,11 @@
   const modStars = (mk) => (hasHD(mk) ? HD_STARS : 0);
   const hrShare = () => { const db = state.db; if (!db?.recDb.length) return 1; return (db.hrShare ??= db.recDb.filter((m) => m.pp?.hr?.stars).length / db.recDb.length); };
   const modTag = (m) => [m.hd && 'HD', m.dt && 'DT', m.hr && 'HR'].filter(Boolean).join('');
-  const ppKeyOf = (m) => (m.dt ? 'dt' : m.hr ? 'hr' : 'nm');
+  const ppKeyOf = (m) => (m.dt && m.hr ? 'hrdt' : m.dt ? 'dt' : m.hr ? 'hr' : 'nm');
   // Un mapa de la base, como queda con esos mods (null si la base no trae sus estrellas con ese mod).
   function mapFor(m, mods) {
     const mk = normMods(mods);
-    const b = hasDT(mk) ? (m.pp?.dt?.stars ? dtMap(m) : null) : hasHR(mk) ? (m.pp?.hr?.stars ? hrMap(m) : null) : m;
+    const b = hasDT(mk) && hasHR(mk) ? (m.pp?.hrdt?.stars ? hrdtMap(m) : null) : hasDT(mk) ? (m.pp?.dt?.stars ? dtMap(m) : null) : hasHR(mk) ? (m.pp?.hr?.stars ? hrMap(m) : null) : m;
     return b && hasHD(mk) ? { ...b, nm: b.nm ?? m, hd: true } : b;
   }
   // Base de mapas con esos mods (se arma una sola vez, la primera vez que hace falta). HD no cambia los mapas:
@@ -2785,7 +2798,7 @@
   // saveLevel: recordar este nivel para prellenar "Quiero practicar:" (no cuando lo escribiste ahí mismo).
   // dt: recomendar mapas para jugar con DT (level tiene que ser tu nivel con DT: estrellas y BPM con DT).
   // personal: cada habilidad con su propio nivel (Por habilidad y el plan). Si no, todas con el mismo.
-  // mods: '' / 'DT' / 'HR' / 'HD' / 'HDHR' / 'HDDT' (true = DT, como antes): level tiene que ser tu nivel con esos mods.
+  // mods: como en normMods (true = DT, como antes): level tiene que ser tu nivel con esos mods.
   function recs(db, weak, level, exclude, saveLevel = true, filter = null, mods = '', personal = false) {
     const mk = normMods(mods);
     if (saveLevel) try { localStorage.setItem(LEVEL_KEY, JSON.stringify({ stars: level.stars, bpm: level.bpm, dt: hasDT(mk), mods: mk })); } catch { /* no pasa nada */ }
@@ -2922,9 +2935,430 @@
     }
     if (!e.target.closest('#mpop')) closeMapPop();
   });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMapPop(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('#mpop')) { e.mpop = true; closeMapPop(); } }); // con la ficha abierta, Escape cierra primero la ventanita
   window.addEventListener('scroll', () => { if (!$('#mpop input:focus')) closeMapPop(); }, { passive: true }); // en el celular, abrir el teclado mueve la página
   window.addEventListener('hashchange', closeMapPop);
+
+  // ---------- ficha de un mapa (al tocar una tarjeta) ----------
+  // Vista previa que se juega sola, qué entrena, si es para vos y los mismos botones de la tarjeta. Mientras está abierta
+  // la dirección es #/mapa/<id> (+HR, +DT): se puede compartir, y "atrás" la cierra sin tocar lo que había abajo.
+  let sheet = null, sheetGone = null, lastHash = null;
+  const SHEET_RE = /^#\/mapa\/(\d{1,9})(?:\+([A-Z]{2,6}))?$/;
+  const sheetColor = (s) => (s >= 7.7 ? '#8f86ff' : starColor(s)); // los más difíciles son azul casi negro: acá no se verían
+  const sheetUrl = (m, mods) => `#/mapa/${m.beatmapId}${mods ? `+${mods}` : ''}`;
+  // Lo que se muestra en "Qué entrena", con una explicación para quien no conoce la palabra.
+  const TRAINS = {
+    jumps: 'Notas separadas: mover el cursor rápido y frenar justo en cada una.',
+    'big-jumps': 'Notas muy separadas: cruzar media pantalla sin perder precisión.',
+    'sharp-angles': 'Ir y volver casi por el mismo lugar, como un zigzag.',
+    streams: 'Muchas notas pegadas y seguidas: se tocan alternando los dos dedos.',
+    bursts: 'Tandas cortitas de notas rápidas, de 3 a 7.',
+    'finger-control': 'Ritmos que cambian todo el tiempo: los dedos tienen que seguirlos.',
+    tech: 'Sliders raros y ritmos poco comunes: más cabeza que velocidad.',
+    sliders: 'Muchos sliders, con velocidades que cambian.',
+    reading: 'Muchas notas en pantalla que aparecen rápido.',
+    'low-ar': 'Las notas aparecen con tiempo y se amontonan: hay que leer el orden.',
+    precision: 'Círculos chicos: hay que apuntar más fino.',
+  };
+  // Qué tanto tiene un mapa de cada cosa: a cuántos mapas de su misma dificultad les gana (0-1).
+  const fitOne = (x, q, id) => { const f = L.FOCUS[id]; if (f.when && !f.when(x)) return null; let s = 0, w = 0; for (const [k, v] of Object.entries(f.traits)) { s += v * (q[k] ?? 0); w += v; } return s / w; };
+  const trainMemo = new WeakMap();
+  function trainsOf(m) {
+    const db = state.db, p = db?.pct.get(m);
+    if (!p) return [];
+    if (trainMemo.has(m)) return trainMemo.get(m);
+    let near = [];
+    for (let d = 0.3; near.length < 300 && d < 3; d *= 2) near = db.recDb.filter((x) => Math.abs(x.stars - m.stars) <= d && isLow(x) === isLow(m)); // los percentiles de los fáciles van aparte
+    const out = Object.keys(TRAINS).map((id) => {
+      const v = fitOne(m, p, id);
+      if (v == null) return null;
+      let n = 0, all = 0;
+      for (const x of near) { const y = fitOne(x, db.pct.get(x), id); if (y != null) { all++; if (y < v) n++; } }
+      return all ? { id, v: n / all } : null;
+    }).filter(Boolean).sort((x, y) => y.v - x.v);
+    trainMemo.set(m, out);
+    return out;
+  }
+  // Con mods: lo que deja de cumplirse no va (con DT, un mapa de AR 8 ya no es de AR bajo).
+  const trainsFor = (m, modded) => trainsOf(m).filter((x) => !L.FOCUS[x.id].when || L.FOCUS[x.id].when(modded));
+  // Tus partidas de un mapa: las de tus replays analizados y las de Sesiones, sin repetir.
+  function playsOf(md5) {
+    const out = histLoad().filter((e) => e.md5 === md5 && isMe(e.p)).map((e) => ({ d: e.d, acc: e.acc, mi: e.mi, f: !!e.f }));
+    for (const p of playsLoad()) if (p[1] === md5 && !out.some((x) => Math.abs(x.d - p[0]) < 18e4)) out.push({ d: p[0], acc: p[2], mi: p[3], f: !!p[5] });
+    return out.sort((a, b) => a.d - b.d);
+  }
+  const setMaps = (m) => {
+    const db = state.db;
+    if (!db || !m.setId) return [m];
+    if (db.bySetN !== db.all.length) { db.bySet = new Map(); for (const x of db.all) if (x.setId) { const l = db.bySet.get(x.setId); if (l) l.push(x); else db.bySet.set(x.setId, [x]); } db.bySetN = db.all.length; }
+    const l = db.bySet.get(m.setId) ?? [];
+    return (l.some((x) => x.md5 === m.md5) ? [...l] : [...l, m]).sort((a, b) => a.stars - b.stars);
+  };
+
+  function sheetHead(s, m) {
+    const x = s.m, i = s.list?.indexOf(x.md5) ?? -1;
+    return `<div class="sh-top">
+        ${s.rnd ? `<button type="button" class="sh-ic wide" data-sh="rnd">🎲 ${t('Otro')}</button>` : s.list?.length > 1 && i >= 0 ? `<button type="button" class="sh-ic" data-sh="prev" title="${t('Mapa anterior (←)')}" aria-label="${t('Mapa anterior (←)')}"${i ? '' : ' disabled'}>‹</button><button type="button" class="sh-ic" data-sh="next" title="${t('Mapa siguiente (→)')}" aria-label="${t('Mapa siguiente (→)')}"${i < s.list.length - 1 ? '' : ' disabled'}>›</button>` : ''}
+        <span class="sp"></span>${x.md5 ? favBtn(x.md5, 'sh-ic') : ''}<button type="button" class="sh-ic" data-sh="close" title="${t('Cerrar')}" aria-label="${t('Cerrar')}">✕</button></div>
+      <div class="sh-tit"><h2 id="shT">${esc(x.title)}</h2>
+        <div class="a">${esc(x.artist)}${x.creator ? ` · ${t('mapeado por <b>{x}</b>', { x: esc(x.creator) })}` : ''}</div>
+        <div class="badges">${starBadge(m.stars)}${s.mods ? `<span class="tag mods">${s.mods}</span>` : ''}${statusTag(x)}${x.owned ? `<span class="tag owned">${t('✓ LO TENÉS')}</span>` : ''}</div></div>`;
+  }
+  function sheetDiffs(s) {
+    const mod = (k) => { const on = s.mods.includes(k), can = on || !!mapFor(s.m, toggleMod(s.mods, k.toLowerCase())); return `<button type="button" class="btn${on ? ' on' : ''}" data-shmod="${k}" aria-pressed="${on}"${can ? '' : ` disabled title="${t('Todavía no tengo las estrellas de este mapa con {m}', { m: k })}"`}>${k}</button>`; };
+    return `<div class="sh-dl">${setMaps(s.m).map((x) => { const st = (mapFor(x, s.mods) ?? x).stars, on = x.md5 === s.m.md5; return `<button type="button" class="sh-d${on ? ' on' : ''}" style="--dc:${sheetColor(st)}" data-shd="${esc(x.md5)}" aria-pressed="${on}"><i></i><b>${f2(st)}</b> ${esc(x.version)}</button>`; }).join('')}</div>
+      <div class="seg sh-mods" role="group" aria-label="Mods">${mod('HR')}${mod('DT')}</div>`;
+  }
+  function sheetStats(s, m) {
+    const x = s.m, pp = x.pp?.[ppKeyOf(m)];
+    const n = (l, v, tip = '') => `<div class="sh-n"${tip ? ` title="${esc(tip)}"` : ''}><b>${v}</b><span>${l}</span></div>`;
+    const g = (l, k, tip) => `<div class="sh-n g" title="${esc(tip)}"><b>${f1(m[k])}</b><span>${l}</span><i><u style="width:${Math.min(100, m[k] * 10)}%"></u>${Math.abs(m[k] - x[k]) > 0.05 ? `<s style="left:${Math.min(100, x[k] * 10)}%"></s>` : ''}</i></div>`;
+    return n('BPM', Math.round(m.bpm)) + n(t('duración'), mmss(m.length))
+      + g('AR', 'ar', t('Qué tan rápido aparecen las notas')) + g('CS', 'cs', t('Qué tan chicos son los círculos')) + g('OD', 'od', t('Qué tan justo hay que tocar')) + g('HP', 'hp', t('Qué tan rápido baja la vida'))
+      + (pp?.ss ? n('pp SS', `≈${Math.round(pp.ss)}`, pp[98] ? t('≈{n}pp con 98%', { n: Math.round(pp[98]) }) : '') : '') + (x.playcount ? n(t('jugadas'), Intl.NumberFormat(window.I18N.lang, { notation: 'compact', maximumSignificantDigits: 3 }).format(x.playcount)) : '');
+  }
+  function sheetYou(s, m, tr) {
+    const lv = baseLevel(), pl = playsOf(s.m.md5), lines = [];
+    let gauge = '';
+    if (lv?.stars) {
+      const d = m.stars - lv.stars, at = Math.max(3, Math.min(97, ((d + 1.5) / 3) * 100));
+      const k = d < -0.9 ? 0 : d < -0.3 ? 1 : d <= 0.3 ? 2 : d <= 0.8 ? 3 : 4;
+      const say = [t('Bastante más fácil que tu nivel: sirve para calentar.'), t('Un poco más fácil que tu nivel: ideal para buscar el FC.'), t('Justo de tu nivel: acá es donde más se aprende.'),
+        t('Un poco arriba de tu nivel: un buen desafío.'), t('Bastante arriba de tu nivel: guardalo para más adelante.')][k];
+      gauge = `<div class="sh-lv"><div class="sh-g">${[0.6, 0.6, 0.6, 0.5, 0.7].map((w, i) => `<i class="z${i}${i === k ? ' on' : ''}" style="flex:${w}"></i>`).join('')}<u style="left:50%" title="${t('Tu nivel')}"></u><b style="left:${at}%"></b></div>
+        <div class="sh-gl"><span>${t('calentar')}</span><span>${t('tu nivel ★{s}', { s: f1(r1(lv.stars)) })}</span><span>${t('desafío')}</span></div></div><p class="sh-say">${say}</p>`;
+    }
+    const weak = new Set(suggestFoci(myHist().mine).map((f) => f.id)), hit = tr.find((x) => x.v >= 0.65 && weak.has(x.id));
+    if (hit) lines.push(`<li>🎯 ${t('Practica algo que te cuesta: <b>{x}</b>', { x: esc(focusName(hit.id)) })}</li>`);
+    if (pl.length) {
+      const ok = pl.filter((x) => !x.f && x.acc != null), best = ok.sort((a, b) => b.acc - a.acc)[0], last = new Date(pl.at(-1).d).toLocaleDateString(window.I18N.lang, { day: 'numeric', month: 'short', year: 'numeric' });
+      lines.push(`<li>🕹️ ${t('Tus partidas: <b>{n}</b>', { n: pl.length })}${best ? ` · ${t('la mejor <b>{a}%</b> con {m}✕', { a: f1(best.acc), m: best.mi ?? 0 })}` : ` · ${t('todavía sin pasarlo')}`}</li><li>📅 ${t('La última: {d}', { d: last })}</li>`);
+    } else if (lv?.stars) lines.push(`<li>✨ ${t('Todavía no lo jugaste (que yo sepa).')}</li>`);
+    if (snActive().some((x) => x.md5 === s.m.md5)) lines.push(`<li>🔫 ${t('Lo estás snipeando.')}</li>`);
+    if (!gauge) lines.unshift(`<li>${t('Cargá tu perfil o analizá un replay y acá te digo si este mapa es para vos.')} <a class="link" href="#/perfil">${t('Ir a Tu perfil')}</a></li>`);
+    return `<h3>${t('Para vos')}</h3>${gauge}<ul>${lines.join('')}</ul>`;
+  }
+  function sheetTrains(s, tr) {
+    if (!state.db) return `<h3>${t('Qué entrena')}</h3><p class="muted">${t('Cargando la base de mapas…')}</p>`;
+    if (!tr.length) return '';
+    const word = (v) => (v >= 0.85 ? t('muchísimo') : v >= 0.65 ? t('mucho') : v >= 0.4 ? t('algo') : t('poco'));
+    const top = tr.slice(0, 5), on = top.find((x) => x.id === s.tip) ?? top[0];
+    return `<h3>${t('Qué entrena')}</h3><div class="sh-tr">${top.map((x, i) => `<button type="button" class="sh-b${x === on ? ' on' : ''}" data-shtip="${x.id}" title="${t('Más que el {p}% de los mapas de su dificultad', { p: Math.min(99, Math.round(x.v * 100)) })}"><span>${esc(focusName(x.id))}</span><i><u style="--w:${Math.max(3, x.v * 100)}%;--i:${i}"></u></i><em>${word(x.v)}</em></button>`).join('')}</div>
+      <p class="sh-tip">${top[0].v < 0.4 && !s.tip ? t('Es un mapa parejo: no aprieta en nada puntual. Bueno para tomar ritmo.') : `<b>${esc(focusName(on.id))}:</b> ${t(TRAINS[on.id])}`}</p>`;
+  }
+  function sheetFoot(s) {
+    const { md5, setId, beatmapId: id } = s.m;
+    return `${setId ? `<a class="btn pri" href="${mirror(setId)}" title="${t('Descarga desde osu.direct (sin iniciar sesión)')}">⬇ .osz</a>` : ''}
+      ${id ? `<a class="btn" href="https://osu.ppy.sh/b/${id}" target="_blank" rel="noopener">${t('abrir en osu!')}</a><a class="btn" href="osu://b/${id}" title="${t('Requiere osu!supporter')}">osu!direct</a>` : ''}
+      <button type="button" class="btn" data-similar="${esc(md5)}" data-similar-mods="${s.mods}">${t('parecidos')}</button>
+      ${setId ? `<button type="button" class="btn" data-pack="${esc(md5)}">${packHas(s.m) ? t('✓ en el pack') : t('+ pack')}</button>` : ''}
+      <button type="button" class="btn" data-snipe="${esc(md5)}">🎯 snipe</button>
+      ${id ? `<button type="button" class="btn" data-sh="share">🔗 ${t('Compartir')}</button>` : ''}`;
+  }
+  // Redibuja todo menos la vista previa (así no se corta al cambiar de sección o cuando llega la base).
+  function drawSheet() {
+    const s = sheet, m = mapFor(s.m, s.mods) ?? s.m, tr = trainsFor(s.m, m), $s = (q) => $(q, s.el);
+    $s('.sheet').style.setProperty('--sc', sheetColor(m.stars));
+    $s('.sh-head').innerHTML = `<div class="sh-cv" style="background-image:url('${cover(s.m.setId, 'cover@2x')}')"></div>${sheetHead(s, m)}`;
+    $s('.sh-diffs').innerHTML = sheetDiffs(s);
+    $s('.sh-stats').innerHTML = sheetStats(s, m);
+    $s('.sh-you').innerHTML = sheetYou(s, m, tr);
+    const box = $s('.sh-trains'), was = [...box.querySelectorAll('u')].length;
+    box.innerHTML = sheetTrains(s, tr); box.hidden = !box.innerHTML; box.classList.toggle('still', was > 0 && s.drawn === s.m.md5);
+    const tg = $s('.sh-tags'); tg.innerHTML = s.m.tags?.length && state.db ? tagsHtml(s.m) : ''; tg.hidden = !tg.innerHTML;
+    $s('.sh-foot').innerHTML = sheetFoot(s);
+    $s('.sh-poster').style.backgroundImage = `url('${cover(s.m.setId, 'card@2x')}')`;
+    // Con otros mods los parecidos son otros: se quedan a la vista, apagados, hasta que están los nuevos.
+    const like = `${s.m.md5}|${s.mods}`, lb = $s('.sh-like');
+    if (s.like !== like) { if (s.drawn !== s.m.md5) lb.hidden = true; lb.classList.add('old'); s.like = like; clearTimeout(s.likeT); s.likeT = setTimeout(() => sheetLike(s), s.drawn === s.m.md5 ? 30 : 350); }
+    s.drawn = s.m.md5;
+    const on = $s('.sh-d.on'), row = $s('.sh-dl');
+    if (on) row.scrollLeft = on.offsetLeft - row.clientWidth / 2 + on.offsetWidth / 2;
+  }
+  // Tres mapas que, con los mods elegidos, se juegan parecido y son más o menos igual de difíciles, para seguir mirando.
+  function sheetLike(s) {
+    const db = state.db, m = s.m;
+    if (sheet !== s || !db?.pct.has(m)) return;
+    const M = mapFor(m, s.mods) ?? m, k = ppKeyOf(M), st = (x) => (k === 'nm' ? x.stars : x.pp?.[k]?.stars);
+    let near = [];
+    for (let d = 0.5; near.length < 30 && d <= 4; d *= 2) near = db.recDb.filter((x) => Math.abs(st(x) - M.stars) <= d && x.setId !== m.setId);
+    near = near.map((x) => mapFor(x, s.mods)).filter(Boolean);
+    db.scales ??= L.buildScales(db.main);
+    const list = L.findSimilar(near, L.averageVector([M]), { limit: 3, scales: db.scales }), box = $('.sh-like', s.el);
+    box.classList.remove('old');
+    if (!list.length) { box.hidden = true; return; }
+    for (const { map } of list) if (!cardMaps.has(map.md5)) cardMaps.set(map.md5, map.nm ?? map);
+    box.innerHTML = `<h3>${t('Se juegan parecido')}${s.mods ? ` <small>${t('con {m}', { m: s.mods })}</small>` : ''}</h3>${list.map(({ map: x }) => `<button type="button" class="sh-sim" data-shsim="${esc(x.md5)}"><i style="background-image:url('${cover(x.setId, 'list')}')"></i><span><b>${esc(x.title)}</b><small>${esc(x.artist)} · [${esc(x.version)}]</small></span>${starBadge(x.stars)}</button>`).join('')}`;
+    box.hidden = false;
+  }
+  // La tapa de la tarjeta "crece" hasta ser la de la ficha, en los navegadores que lo saben hacer.
+  function morph(from, change) {
+    if (!document.startViewTransition || !from?.isConnected || document.documentElement.classList.contains('lite') || matchMedia('(prefers-reduced-motion: reduce)').matches) { change(); return; }
+    from.style.viewTransitionName = 'mapcv';
+    const tr = document.startViewTransition(() => { from.style.viewTransitionName = ''; change(); const cv = $('#sheet .sh-cv'); if (cv) cv.style.viewTransitionName = 'mapcv'; });
+    tr.finished.finally(() => { const cv = $('#sheet .sh-cv'); if (cv) cv.style.viewTransitionName = ''; });
+  }
+  // md5s: los mapas de la misma lista, para pasar de uno a otro con ‹ ›.
+  function openSheet(map, { mods = '', list = null, from = null, push = true, rnd = false } = {}) {
+    const m = state.db?.byMd5.get(map.md5) ?? map.nm ?? map;
+    if (!m?.md5) return;
+    if (!cardMaps.has(m.md5)) cardMaps.set(m.md5, m);
+    mods = mapFor(m, mods) ? normMods(mods).replace('HD', '') : '';
+    closeMapPop(); stopPreview(); state.viewer?.pause();
+    if (sheet) { sheetGo(m, mods); sheet.list = list ?? sheet.list; sheet.rnd = rnd; drawSheet(); return; }
+    const s = { m, mods, list, rnd, under: lastHash ?? '#/perfil', pushed: false, back: document.activeElement, from };
+    if (push && m.beatmapId) try { s.under = location.hash; history.pushState(null, '', sheetUrl(m, mods)); s.pushed = true; } catch { /* sin historial: se cierra con la ✕ */ }
+    morph(from, () => {
+      const root = document.documentElement;
+      root.style.setProperty('--sbw', `${innerWidth - root.clientWidth}px`); root.classList.add('sheet-on');
+      document.body.insertAdjacentHTML('beforeend', `<div id="sheet" class="sheet-bg"><article class="sheet" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="shT">
+        <header class="sh-head"></header>
+        <div class="sh-body"><div class="sh-l"><div class="sh-diffs"></div><div class="sh-stats"></div>
+            <div class="sh-pv"><div class="sh-stage"><div class="sh-poster"></div><button type="button" class="sh-big" data-sh="play" aria-label="${t('Vista previa del mapa')}"><span>▶</span><em>${t('Vista previa')}</em></button><div class="spin"></div></div>
+              <div class="sh-bar off" title="${t('Dónde aprieta el mapa: tocá para ir a esa parte')}"></div>
+              <div class="sh-ctl"></div></div></div>
+          <aside class="sh-r"><section class="sh-you"></section><section class="sh-trains"></section><section class="sh-tags"></section><section class="sh-like" hidden></section></aside></div>
+        <footer class="sh-foot"></footer></article></div>`);
+      sheet = Object.assign(s, { el: $('#sheet') });
+      drawSheet(); pvCtl();
+      s.el.onclick = sheetClick;
+      $('.sh-body', s.el).onscroll = closeMapPop;
+      $('.sheet', s.el).focus({ preventScroll: true }); // no en la ✕: espacio le da play
+    });
+    if (!state.db) loadDb().then(() => { if (sheet === s) { s.m = state.db.byMd5.get(s.m.md5) ?? s.m; drawSheet(); } }).catch(() => {});
+  }
+  // Otro mapa, otra dificultad u otros mods en la misma ficha.
+  function sheetGo(m, mods = sheet.mods) {
+    const s = sheet, was = s.v?.playing || s.wait;
+    pvKill();
+    if (!cardMaps.has(m.md5)) cardMaps.set(m.md5, m);
+    Object.assign(s, { m, mods: mapFor(m, mods) ? mods : '', tip: null });
+    if (m.beatmapId) history.replaceState(null, '', sheetUrl(m, s.mods));
+    drawSheet(); pvCtl();
+    if (was) pvStart();
+  }
+  function dropSheet() {
+    const s = sheet;
+    if (!s) return;
+    clearTimeout(s.likeT); pvKill(); closeMapPop();
+    const to = s.from?.isConnected ? s.from : null, cv = $('.sh-cv', s.el), gone = () => { s.el.remove(); document.documentElement.classList.remove('sheet-on'); };
+    sheet = null;
+    if (to && document.startViewTransition && s.m.md5 === to.closest('[data-md5]')?.dataset.md5 && !document.documentElement.classList.contains('lite') && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      cv.style.viewTransitionName = 'mapcv';
+      document.startViewTransition(() => { gone(); to.style.viewTransitionName = 'mapcv'; }).finished.finally(() => { to.style.viewTransitionName = ''; });
+    } else gone();
+    s.back?.focus?.({ preventScroll: true });
+  }
+  function closeSheet() {
+    if (!sheet) return;
+    const { pushed, under } = sheet;
+    dropSheet();
+    if (pushed) { sheetGone = under; history.back(); } else history.replaceState(null, '', under);
+  }
+  // Cambió la dirección: true si solo se cerró la ficha y lo de abajo ya está dibujado.
+  function sheetBack() {
+    if (location.hash.startsWith('#/mapa/')) return false;
+    const under = sheet?.under ?? sheetGone;
+    sheetGone = null;
+    dropSheet();
+    return under != null && under === location.hash;
+  }
+  async function sheetFromHash() {
+    const hash = location.hash, x = hash.match(SHEET_RE), out = () => history.replaceState(null, '', lastHash ?? '#/perfil');
+    if (!x) { out(); return; }
+    const id = Number(x[1]);
+    let m = state.db?.byId.get(id) ?? [...cardMaps.values()].map((c) => c.nm ?? c).find((c) => c.beatmapId === id);
+    if (!m) {
+      notify(t('Abriendo el mapa…'), 30000);
+      const db = await loadDb().catch(() => null);
+      m = db?.byId.get(id) ?? (await loadDb(true).catch(() => null))?.byId.get(id);
+      if (location.hash !== hash) return;
+      if (!m) { out(); notify(db ? t('Ese mapa no está en la base de osu!sensei.') : t('No pude cargar la base de mapas. Probá de nuevo en un rato.'), 5000); return; }
+      $('#notify')?.classList.remove('on');
+    }
+    openSheet(m, { mods: x[2] ?? '', push: false });
+  }
+  function sheetStep(n) {
+    const s = sheet, i = s?.list?.indexOf(s.m.md5) ?? -1, md5 = s?.list?.[i + n];
+    const c = i >= 0 && md5 ? state.db?.byMd5.get(md5) ?? cardMaps.get(md5) : null;
+    if (c) sheetGo(c.nm ?? c);
+  }
+  function sheetClick(e) {
+    const s = sheet;
+    if (!s) return;
+    if (e.target === s.el) { closeSheet(); return; }
+    const on = (k) => e.target.closest(`[data-${k}]`)?.dataset[k];
+    const d = on('shd'); if (d) { if (d !== s.m.md5) sheetGo(state.db?.byMd5.get(d) ?? s.m); return; }
+    const sim = on('shsim'); if (sim) { s.list = null; s.rnd = false; sheetGo(state.db?.byMd5.get(sim) ?? s.m); $('.sh-body', s.el).scrollTop = 0; return; }
+    const md = on('shmod'); if (md) { sheetGo(s.m, toggleMod(s.mods, md.toLowerCase())); return; }
+    const tip = on('shtip'); if (tip) { s.tip = tip; const b = $('.sh-trains', s.el); b.classList.add('still'); b.innerHTML = sheetTrains(s, trainsFor(s.m, mapFor(s.m, s.mods) ?? s.m)); $(`[data-shtip="${tip}"]`, b)?.focus({ preventScroll: true }); return; }
+    const k = on('sh');
+    if (k === 'close') closeSheet();
+    else if (k === 'prev') sheetStep(-1);
+    else if (k === 'next') sheetStep(1);
+    else if (k === 'rnd') randomMap();
+    else if (k === 'play') pvToggle();
+    else if (k === 'best') pvStart();
+    else if (k === 'hard') pvStart(s.hardAt);
+    else if (k === 'full') pvStart(s.v ? s.v.start : 0);
+    else if (k === 'share') {
+      const url = (/^https?:$/.test(location.protocol) && !state.desktop ? location.origin + location.pathname : SITE) + sheetUrl(s.m, s.mods);
+      navigator.clipboard.writeText(url).then(() => notify(t('🔗 Link del mapa copiado: pegalo donde quieras')), () => prompt(t('Copiá este link:'), url));
+    }
+  }
+
+  // ---------- la vista previa de la ficha ----------
+  // Arranca en la mejor parte con la muestra de 10 segundos que publica osu! (no hay que bajar la canción). Si vas a otra
+  // parte del mapa, recién ahí se busca la canción entera: de tu carpeta en la app, o del espejo en la web.
+  const PV_LEN = 10000;
+  function pvKill() {
+    const s = sheet;
+    s.run = null; s.wait = false; s.v?.destroy(); s.v = null; s.d = null; s.audio = null; s.song = null;
+    if (s.blob) { URL.revokeObjectURL(s.blob); s.blob = null; }
+    const box = $('.sh-stage', s.el);
+    $('canvas', box)?.remove(); box.classList.remove('live', 'load', 'going');
+    const bar = $('.sh-bar', s.el); bar.className = 'sh-bar off'; bar.innerHTML = '';
+  }
+  function pvCtl() {
+    const s = sheet, d = s.d, ck = (ms) => mmss(Math.max(0, ms) / 1000 / (d?.rate ?? 1));
+    $('.sh-ctl', s.el).innerHTML = d ? `<button type="button" class="btn pri" data-sh="play" aria-label="${t('Vista previa del mapa')}">${s.v.playing ? '❚❚' : '▶'}</button><span class="sh-ck">0:00 / ${ck(s.t1)}</span>
+      ${d.previewTime != null ? `<button type="button" class="chipb${s.audio === 'clip' || s.v.loopAt ? ' on' : ''}" data-sh="best">✨ ${t('mejor parte')}</button>` : ''}
+      ${s.hardAt != null ? `<button type="button" class="chipb" data-sh="hard" title="${t('La parte más difícil, según la curva')}">🔥 ${t('lo más difícil')} ${ck(s.hardAt)}</button>` : ''}
+      <button type="button" class="chipb" data-sh="full">⏮ ${t('inicio')}</button><span class="sh-hint"></span>
+      <label class="sh-vol" title="${t('Volumen de las canciones')}">🔊<input type="range" min="0" max="1" step="0.01" value="${volume}" aria-label="${t('Volumen de las canciones')}"></label>`
+      : `<span class="muted">${t('Se juega sola, con música. Después tocá la curva para ir a cualquier parte.')}</span>`;
+    const vol = $('.sh-vol input', s.el);
+    if (vol) vol.oninput = () => { setVolume(Number(vol.value)); s.v?.setVolume(volume); };
+  }
+  // En la app, pedir por md5 un mapa que no tenés la hace revisar toda la carpeta Songs (varios segundos): va directo por número.
+  async function pvBeatmap(m) {
+    if (!state.desktop || m.owned || !m.beatmapId || state.beatmaps.has(m.md5)) return getBeatmap(m.md5);
+    const r = await fetchOsu(`osu/${m.beatmapId}`), j = await r.json();
+    if (!r.ok || !j.osu) throw new Error(err(j.error) || t('No encontré el mapa'));
+    return j;
+  }
+  // Al final del mapa, ▶ vuelve a la mejor parte.
+  function pvToggle() { const v = sheet.v; if (v && (v.playing || v.now() < v.endT - 50)) v.toggle(); else pvStart(); }
+  const pvHint = (x) => { const h = $('.sh-hint', sheet?.el); if (h) h.textContent = x; };
+  // La canción entera: la de tu carpeta (en la app se pasa a memoria, ver localAudio) o la del espejo.
+  function pvSong(s) {
+    const mine = s.bm.audio ? (s.bm.audio.startsWith('/') ? API + s.bm.audio : s.bm.audio) : null, web = () => (s.m.setId && s.d.audioFile ? mirrorAudio(s.m.setId, s.d.audioFile) : Promise.reject(new Error('sin canción')));
+    if (!mine) return web();
+    if (!state.desktop) return Promise.resolve(mine);
+    return fetch(mine).then((r) => { if (!r.ok) throw new Error(`audio: ${r.status}`); return r.blob(); }).then((b) => (s.blob = URL.createObjectURL(b))).catch(web);
+  }
+  // at: null = la mejor parte, en bucle; un número = desde ahí hasta el final, con la canción entera.
+  async function pvStart(at = null) {
+    const s = sheet;
+    if (!s) return;
+    const box = $('.sh-stage', s.el), run = (s.run = {}), alive = () => sheet === s && s.run === run;
+    stopPreview();
+    if (!s.v) {
+      box.classList.add('load'); s.wait = true;
+      try {
+        const bm = await pvBeatmap(s.m);
+        if (!currentSkin && !skinLoaded) { skinLoaded = true; currentSkin = await OsuSkin.loadSaved().catch(() => null); }
+        if (!alive()) return;
+        s.d = L.previewMap(bm.osu, s.mods); s.bm = bm;
+      } catch (e) {
+        if (!alive()) return;
+        s.wait = false; box.classList.remove('load'); notify(t('No pude abrir la vista previa: {x}', { x: err(e.message) || e.message }), 5000);
+        return;
+      }
+      s.wait = false;
+      pvBuild(s, box);
+    }
+    const { v, d } = s;
+    if (at == null && d.previewTime == null) at = v.start; // el mapa no marca su mejor parte
+    const full = () => {
+      if (s.audio === 'full') return;
+      v.dropAudio(); s.audio = 'full'; pvHint(t('buscando la canción…'));
+      s.song ??= pvSong(s);
+      s.song.then((url) => { if (sheet === s && s.v === v && s.audio === 'full') { v.setAudio(url, volume); pvHint(''); } })
+        .catch(() => { if (sheet === s && s.v === v) pvHint(t('sin música')); });
+    };
+    if (at == null) {
+      at = d.previewTime; v.setLoop(at, Math.min(s.t1, at + PV_LEN));
+      if (s.bm.audio) full();
+      else if (s.audio !== 'clip' && s.audio !== 'full') { s.audio = 'clip'; v.setAudio(`https://b.ppy.sh/preview/${s.m.setId}.mp3`, volume, at); }
+    } else { v.setLoop(null); full(); }
+    v.seek(at); v.play();
+    pvMark();
+  }
+  function pvMark() {
+    const s = sheet, lp = s.v.loopAt, w = (t) => (100 * (t - s.t0)) / (s.t1 - s.t0), band = $('.sh-loop', s.el);
+    if (band) { band.hidden = !lp; if (lp) { band.style.left = `${Math.max(0, w(lp[0]))}%`; band.style.width = `${Math.min(100, w(lp[1])) - Math.max(0, w(lp[0]))}%`; } }
+    $('.chipb[data-sh=best]', s.el)?.classList.toggle('on', !!lp);
+  }
+  function pvBuild(s, box) {
+    const d = s.d, cv = document.createElement('canvas');
+    box.classList.remove('load'); box.classList.add('live'); box.prepend(cv);
+    s.t0 = d.objects[0].t; s.t1 = Math.max(...d.objects.map((o) => o.end ?? o.t));
+    if (d.strain) { // el tramo de 4 puntos seguidos que más aprieta, desde un ratito antes
+      let best = 0, at = 0;
+      for (let i = 0; i + 4 <= d.strain.length; i++) { const x = d.strain[i] + d.strain[i + 1] + d.strain[i + 2] + d.strain[i + 3]; if (x > best) { best = x; at = i; } }
+      s.hardAt = Math.max(s.t0, s.t0 + ((s.t1 - s.t0) * at) / d.strain.length - 1500);
+    } else s.hardAt = null;
+    const bar = $('.sh-bar', s.el), path = d.strain ? `M0 40L${d.strain.map((y, i) => `${((i / (d.strain.length - 1)) * 100).toFixed(2)} ${(38 - y * 34).toFixed(1)}`).join('L')}L100 40Z` : 'M0 40L0 26L100 26L100 40Z';
+    const svg = `<svg viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"><path d="${path}"/></svg>`;
+    bar.className = 'sh-bar'; bar.innerHTML = `<div class="sh-loop" hidden></div>${svg}<div class="sh-fill">${svg}</div><div class="sh-pos"></div>`;
+    const ms = (e) => { const r = bar.getBoundingClientRect(); return s.t0 + Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * (s.t1 - s.t0); };
+    bar.onclick = (e) => pvStart(ms(e));
+    bar.onpointermove = (e) => { bar.title = `${mmss(Math.max(0, ms(e)) / 1000 / d.rate)} · ${t('Dónde aprieta el mapa: tocá para ir a esa parte')}`; };
+    let shown = '';
+    s.v = new ReplayViewer(cv, d, {
+      ratio: 9 / 16, dim: 0.76,
+      onAudioError: () => pvHint(t('sin música')),
+      onState: (on) => { box.classList.toggle('going', on); const b = $('.sh-ctl [data-sh=play]', s.el); if (b) b.textContent = on ? '❚❚' : '▶'; },
+      onTime: (x) => {
+        bar.style.setProperty('--p', Math.max(0, Math.min(1, (x - s.t0) / (s.t1 - s.t0))));
+        const ck = `${mmss(Math.max(0, Math.min(x, s.t1)) / 1000 / d.rate)} / ${mmss(s.t1 / 1000 / d.rate)}`;
+        if (ck !== shown) { shown = ck; const el = $('.sh-ck', s.el); if (el) el.textContent = ck; }
+      },
+    });
+    if (s.m.setId) s.v.setBackground(cover(s.m.setId, 'cover'));
+    if (currentSkin) s.v.setSkin(currentSkin, skinColors);
+    pvCtl();
+  }
+
+  // 🎲 Un mapa al azar de tu nivel, con más chances para lo que te conviene practicar.
+  async function randomMap() {
+    const db = await loadDb().catch(() => null);
+    if (!db) { notify(t('No pude cargar la base de mapas. Probá de nuevo en un rato.'), 5000); return; }
+    const lv = baseLevel(), mods = lv ? lvMods(lv).replace('HD', '') : '', foci = suggestFoci(myHist().mine).map((f) => f.id).filter((id) => TRAINS[id]).slice(0, 3);
+    const st = (m) => mapFor(m, mods)?.stars, list = db.recDb.filter((m) => { const x = st(m); return x && m.length >= 60 && (!lv || Math.abs(x - lv.stars + 0.1) <= 0.35) && feedback[m.md5]?.k !== 'played' && (m.playcount ?? 0) > 2000; });
+    if (!list.length) { notify(t('No encontré mapas de tu nivel. Probá de nuevo en un rato.')); return; }
+    let m = null;
+    for (let i = 0; i < 12; i++) { // de a uno, hasta que toque uno que entrene lo que te cuesta
+      m = list[Math.floor(Math.random() * list.length)];
+      if (!foci.length || trainsOf(m).some((x) => x.v >= 0.7 && foci.includes(x.id))) break;
+    }
+    openSheet(m, { mods, rnd: true });
+  }
+  $('#rndMap').onclick = () => randomMap();
+
+  document.addEventListener('click', (e) => {
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const a = e.target.closest('[data-sheet]'), c = e.target.closest('.map[data-md5], .nw[data-md5], .mset[data-md5]');
+    if (!a && (!c || c.classList.contains('nw') || e.target.closest('a, button, input, select, label, .play, .map .cv, .mtools, .actions') || String(getSelection()))) return;
+    const md5 = a?.dataset.sheet || c?.dataset.md5, x = md5 && cardMaps.get(md5);
+    if (!x) return;
+    e.preventDefault();
+    const box = c?.closest('.maps, .nwrow, .sets');
+    openSheet(x, { mods: (a ?? c).dataset.mods ?? c?.dataset.mods ?? '', from: c && $('.cv', c), list: box ? $$('[data-md5]', box).filter((y) => y.matches('.map, .nw, .mset')).map((y) => y.dataset.md5).filter(Boolean) : null });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (!sheet || $('#guide') || e.target.closest?.('input, textarea, select')) return;
+    if (e.key === 'Escape') { if (!e.mpop) closeSheet(); }
+    else if (e.key === 'ArrowLeft') sheetStep(-1);
+    else if (e.key === 'ArrowRight') sheetStep(1);
+    else if (e.key === ' ' && !e.target.closest?.('button, a')) { e.preventDefault(); pvToggle(); }
+    else if (e.key === 'Tab') { // el foco no se va a lo de atrás
+      const f = $$('button:not(:disabled), a[href], input', sheet.el).filter((x) => x.offsetParent), a = document.activeElement;
+      if (!f.length || $('#mpop')) return;
+      if (e.shiftKey ? a === f[0] : a === f.at(-1)) { e.preventDefault(); (e.shiftKey ? f.at(-1) : f[0]).focus(); }
+    }
+  });
 
   document.addEventListener('click', (e) => {
     const more = e.target.closest('[data-more]');
@@ -3389,7 +3823,7 @@
   };
   const simRef = (m) => mapFor(m, similarState.mods) ?? m;
   // Rango de estrellas automático: el del primer mapa (con los mods elegidos) ±0.6.
-  const autoStars = () => { const m = similarState.refs[0] && simRef(similarState.refs[0]); if (m) similarState.filters.stars = [Math.max(0, Math.round((m.stars - 0.6) * 10) / 10), Math.round((m.stars + 0.6) * 10) / 10]; };
+  const autoStars = () => { const m = similarState.refs[0] && simRef(similarState.refs[0]); if (m) { similarState.filters.stars = [Math.max(0, Math.round((m.stars - 0.6) * 10) / 10), Math.round((m.stars + 0.6) * 10) / 10]; similarState.auto = String(similarState.filters.stars); } };
   const statusOk = (m) => !m.status || STATUSES.some((s) => similarState.status.has(s.key) && s.has.includes(m.status));
   // Búsqueda por texto: sin importar tildes ni mayúsculas, en artista, título, dificultad y mapper.
   const fold = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
@@ -3403,7 +3837,7 @@
 
   async function initSimilar() {
     fillLevel();
-    if (similarState.ready) return renderSimilar();
+    if (similarState.ready) { renderSimilar(); if (!$('#sub-parecidos').hidden) exLow(); return; }
     similarState.ready = true;
     if ($('#k-result [data-dbretry]')) $('#k-result').innerHTML = '';
     $('#p-result').innerHTML = `<div class="muted" style="font-weight:700;margin:4px 0 12px">${t('Cargando la base de mapas…')}</div>${skeletonCards(6)}`;
@@ -3421,15 +3855,21 @@
     // buscador
     const input = $('#pInput'), sug = $('#pSuggest');
     const nameOf = (m) => `${m.artist} - ${m.title} [${m.version}]`;
+    let listTimer;
     input.oninput = () => {
       const q = input.value.trim().toLowerCase();
+      if (!similarState.refs.length) { clearTimeout(listTimer); listTimer = setTimeout(() => { if (!similarState.refs.length) { similarState.text = input.value.trim(); renderSimilar(); } }, 220); }
       if (q.length < 2) { sug.hidden = true; return; }
       if (state.lowParts?.length) loadLow().then(() => { if (input.value.trim().toLowerCase() === q) input.oninput(); }); // buscar en toda la base
       const words = wordsOf(q);
       const hits = similarState.pool.filter((m) => textOk(m, words))
-        .sort((a, b) => (b.owned - a.owned) || ((b.playcount ?? 0) - (a.playcount ?? 0))).slice(0, 14);
-      sug.innerHTML = hits.map((m) => `<div data-md5="${m.md5}"><span>${esc(nameOf(m))}</span><small>★${f2(m.stars)}${m.owned ? ' · ✓' : ''}</small></div>`).join('') || `<div><span class="muted">${t('Sin resultados')}</span></div>`;
+        .sort((a, b) => (b.owned - a.owned) || ((b.playcount ?? 0) - (a.playcount ?? 0))).slice(0, similarState.refs.length ? 14 : 4); // sin mapa elegido, pocos: que se vea la lista de abajo
+      sug.innerHTML = (hits.length ? `<div class="sug-h">${t('Buscar los que se juegan parecido a…')}</div>` : '') + hits.map((m) => `<div data-md5="${m.md5}"><span>${esc(nameOf(m))}</span><small>★${f2(m.stars)}${m.owned ? ' · ✓' : ''}</small></div>`).join('') || `<div><span class="muted">${t('Sin resultados')}</span></div>`;
       sug.hidden = false;
+    };
+    // Enter: cierra la lista desplegable y quedan a la vista los mapas que dicen eso.
+    input.onkeydown = (e) => {
+      if ((e.key === 'Enter' || e.key === 'Escape') && !similarState.refs.length) { sug.hidden = true; input.blur(); }
     };
     sug.onclick = (e) => { const d = e.target.closest('[data-md5]'); if (!d) return; addRef(db.byMd5.get(d.dataset.md5)); input.value = ''; sug.hidden = true; };
     document.addEventListener('click', (e) => { if (!e.target.closest('#pSearch')) sug.hidden = true; });
@@ -3442,6 +3882,7 @@
     renderFilters();
     renderSimilar();
     initSkill(db);
+    if (!$('#sub-parecidos').hidden) exLow();
   }
 
   // ---------- buscar por habilidad ("Quiero practicar:") ----------
@@ -3464,14 +3905,14 @@
   $('#kForm').onsubmit = (e) => { e.preventDefault(); skillPending = true; $('#k-result').innerHTML = `<div class="muted" style="font-weight:700;margin:12px 0">${t('Cargando la base de mapas…')}</div>`; if (!similarState.ready) initSimilar(); };
   let skillTyped = false; // si ya escribiste tu nivel, no se pisa
   // Nivel: el de tus últimos análisis (replay, análisis completo o perfil), si hay.
-  let skillMods = ''; // '' (sin mods), 'HD', 'HR', 'DT', 'HDHR', 'HDDT'
-  // Botones de mods (Por habilidad y Plan): "Sin mods" limpia; HD se suma; HR y DT/NC no van juntos.
-  const toggleMod = (cur, b) => (b === 'nm' ? '' : b === 'hd' ? normMods(hasHD(cur) ? cur.replace('HD', '') : 'HD' + cur)
-    : b === 'hr' ? normMods((hasHD(cur) ? 'HD' : '') + (hasHR(cur) ? '' : 'HR')) : normMods((hasHD(cur) ? 'HD' : '') + (hasDT(cur) ? '' : 'DT')));
+  let skillMods = ''; // como en normMods
+  // Botones de mods (Por habilidad y Plan): "Sin mods" limpia; los demás se suman.
+  const toggleMod = (cur, b) => { const c = normMods(cur), k = b.toUpperCase(); return b === 'nm' ? '' : normMods(c.includes(k) ? c.replace(k, '') : c + k); };
   const showMods = (box, attr, mk) => $$(`[${attr}]`, box).forEach((b) => { const v = b.getAttribute(attr); b.classList.toggle('on', v === 'nm' ? !mk : mk.includes(v === 'dt' ? 'DT' : v.toUpperCase())); });
   const modHint = (mk) => !mk ? t('Sin mods: poné tus estrellas y BPM de siempre.') : [
-    hasDT(mk) && t('Con DT: poné tus estrellas y BPM con DT (por ejemplo, un mapa de 180 BPM con DT son 270).'),
-    hasHR(mk) && t('Con HR: las estrellas ya incluyen el mod (CS, AR y OD más altos), así que poné tu nivel de siempre.'),
+    hasDT(mk) && hasHR(mk) && t('Con HR y DT juntos las estrellas suben mucho: poné las de los mapas que jugás con los dos.'),
+    hasDT(mk) && !hasHR(mk) && t('Con DT: poné tus estrellas y BPM con DT (por ejemplo, un mapa de 180 BPM con DT son 270).'),
+    hasHR(mk) && !hasDT(mk) && t('Con HR: las estrellas ya incluyen el mod (CS, AR y OD más altos), así que poné tu nivel de siempre.'),
     // La base va sumando las estrellas con HR de a poco (las bases viejas no las tenían): mientras, hay menos mapas.
     hasHR(mk) && hrShare() < 0.9 && t('Todavía estoy sumando las estrellas con HR de cada mapa ({p}% listo): por unos días vas a ver menos mapas con HR.', { p: Math.round(hrShare() * 100) }),
     hasHD(mk) && t('Con HD: las estrellas no cambian, pero se lee más difícil: te recomiendo mapas un poco más fáciles.'),
@@ -3635,10 +4076,10 @@
   function nwCard({ m, why }) {
     if (m.md5) cardMaps.set(m.md5, m);
     const set = m.setId, id = m.beatmapId;
-    return `<div class="nw">
+    return `<div class="nw" data-md5="${m.md5 ?? ''}" data-mods="${modTag(m)}">
       <div class="cv" style="background-image:url('${cover(set, 'list@2x')}')">${set ? `<div class="play" data-set="${set}" title="${t('Escuchar')}">▶</div>` : ''}${m.md5 ? favBtn(m.md5) : ''}</div>
       <div class="nwi">
-        <a class="t" ${id ? `href="https://osu.ppy.sh/b/${id}" target="_blank" rel="noopener"` : ''} title="${esc(m.artist)} - ${esc(m.title)} [${esc(m.version)}]">${esc(m.title)}</a>
+        <a class="t" ${m.md5 ? `data-sheet="${m.md5}"` : ''} ${id ? `href="https://osu.ppy.sh/b/${id}" target="_blank" rel="noopener"` : ''} title="${esc(m.artist)} - ${esc(m.title)} [${esc(m.version)}]">${esc(m.title)}</a>
         <div class="v">[${esc(m.version)}]</div>
         <div class="b">${modTag(m) ? `<span class="tag mods">${modTag(m)}</span>` : ''}${starBadge(m.stars)}<span class="bpm">${Math.round(m.bpm)} BPM</span>${statusTag(m)}</div>
         ${why ? `<div class="why">${t('entrena: {x}', { x: esc(focusName(why)) })}</div>` : ''}
@@ -4111,6 +4552,7 @@
 
   function addRef(m) {
     if (!m || similarState.refs.some((r) => r.md5 === m.md5)) return renderSimilar();
+    if (!similarState.refs.length) { similarState.text = $('#pText').value = $('#pInput').value = ''; } // lo que buscaste era para encontrar este
     similarState.refs.push(m);
     if (similarState.refs.length === 1 && !similarState.filters.stars) autoStars();
     if (m.stars < LOW_NEED && state.lowParts?.length) loadLow().then(() => similarState.ready && renderSimilar()); // parecidos de principiantes
@@ -4118,9 +4560,12 @@
   }
 
   function renderRefs() {
-    $('#pRefs').innerHTML = similarState.refs.map((m, i) => `<span class="refchip"><span>${esc(m.title)} [${esc(m.version)}]</span><button data-del="${i}">✕</button></span>`).join('');
-    $('#pRefs').onclick = (e) => { const b = e.target.closest('[data-del]'); if (!b) return; similarState.refs.splice(Number(b.dataset.del), 1); renderSimilar(); };
-    $('#pInput').placeholder = similarState.refs.length ? t('Agregá otro mapa…') : t('Buscá un mapa por nombre, artista o dificultad…');
+    $('#pRefs').innerHTML = similarState.refs.map((m, i) => `<span class="refchip"><span>${esc(m.title)} [${esc(m.version)}]</span>${starBadge(simRef(m).stars)}<button data-del="${i}">✕</button></span>`).join('');
+    $('#pRefs').onclick = (e) => { const b = e.target.closest('[data-del]'); if (!b) return; similarState.refs.splice(Number(b.dataset.del), 1); if (!similarState.refs.length && similarState.auto === String(similarState.filters.stars)) { delete similarState.filters.stars; renderFilters(); } renderSimilar(); };
+    $('.textfilter', $('#sub-parecidos')).hidden = !similarState.refs.length; // sin mapa elegido, la caja de arriba ya filtra la lista
+    if (!similarState.refs.length && document.activeElement !== $('#pInput')) $('#pInput').value = similarState.text;
+    $('#pTitle').innerHTML = similarState.refs.length ? t('Mapas parecidos <small>elegí uno o varios mapas y filtrá</small>') : `${t('Todos los mapas')} <small>${t('lo último de osu! · elegí uno y te muestro los que se juegan parecido')}</small>`;
+    $('#pInput').placeholder = similarState.refs.length ? t('Agregá otro mapa…') : t('Buscá por nombre, artista, mapper o dificultad…');
   }
 
   function renderFilters() {
@@ -4151,7 +4596,7 @@
       if (st.has(k)) { if (st.size > 1) st.delete(k); } else st.add(k); // al menos uno queda prendido
       renderFilters(); renderSimilar();
     };
-    $('#pReset').onclick = () => { similarState.filters = {}; similarState.onlyOwned = false; similarState.status = new Set(DEFAULT_STATUS); similarState.text = ''; $('#pText').value = ''; renderFilters(); renderSimilar(); };
+    $('#pReset').onclick = () => { similarState.mods = ''; similarState.modsFrom = false; similarState.sort = null; $('#pInput').value = ''; similarState.filters = {}; similarState.onlyOwned = false; similarState.status = new Set(DEFAULT_STATUS); similarState.text = ''; $('#pText').value = ''; renderFilters(); renderSimilar(); };
   }
 
   // Ventanita de cada filtro: histograma + dos deslizadores + números
@@ -4196,15 +4641,106 @@
     }), 0);
   }
 
+  // ---------- todos los mapas (Parecidos, cuando no elegiste ninguno) ----------
+  // Como el buscador de osu!: una tarjeta por canción con todas sus dificultades, lo más nuevo primero, y más al bajar.
+  const EX_STEP = 24;
+  const EX_SORTS = [['new', '✨', 'Más nuevos'], ['plays', '🔥', 'Más jugados'], ['hard', '⭐', 'Más difíciles']];
+  const exSort = () => similarState.sort ?? (wordsOf(similarState.text).length ? 'plays' : 'new'); // si buscás algo, primero lo más conocido
+  // Los pending no tienen fecha. Un set se subió antes que cualquiera con número más alto, así que se subió, como mucho, el
+  // día en que se rankeó el primero de esos: alcanza para ponerlos en su lugar entre los nuevos.
+  function setDates() {
+    const db = state.db;
+    if (db.datesN === db.all.length) return db.dates;
+    const by = new Map();
+    for (const m of db.all) if (m.setId) { const d = m.rankedDate ? Date.parse(m.rankedDate) : null; if (!by.has(m.setId) || (d != null && by.get(m.setId) == null)) by.set(m.setId, d); }
+    let low = Date.now();
+    for (const id of [...by.keys()].sort((a, b) => b - a)) { const d = by.get(id); if (d == null) by.set(id, low); else if (d < low) low = d; }
+    db.datesN = db.all.length;
+    return (db.dates = by);
+  }
+  // Las canciones que tienen alguna dificultad que cumple los filtros: { id, all (todas), ok (las que cumplen), pick (la tuya) }.
+  function exSets(pool) {
+    const sets = new Map();
+    for (const m of pool) { if (!m.setId) continue; const s = sets.get(m.setId); if (s) s.ok.push(m); else sets.set(m.setId, { id: m.setId, ok: [m] }); }
+    const list = [...sets.values()], k = exSort(), dates = setDates();
+    const val = k === 'plays' ? (s) => s.ok.reduce((a, m) => a + (m.playcount ?? 0), 0) : k === 'hard' ? (s) => Math.max(...s.ok.map((m) => m.stars)) : (s) => dates.get(s.id) ?? 0;
+    for (const s of list) s.v = val(s);
+    return list.sort((a, b) => b.v - a.v || b.id - a.id);
+  }
+  // La dificultad que se abre al tocar la tarjeta: la más cercana a tu nivel; sin nivel, la más difícil.
+  function exPick(ok, lv) {
+    const l = [...ok].sort((a, b) => a.stars - b.stars);
+    return lv ? l.reduce((a, b) => (Math.abs(b.stars - lv) < Math.abs(a.stars - lv) ? b : a)) : l.at(-1);
+  }
+  function exCard(s, lv) {
+    const mk = similarState.mods.replace('HD', ''), all = (state.db.bySet?.get(s.id) ?? s.ok).map((m) => mapFor(m, mk) ?? m).sort((a, b) => a.stars - b.stars);
+    const ok = new Set(s.ok.map((m) => m.md5)), m = exPick(s.ok, lv), mods = modTag(withHD(m, similarState.mods)), top = all.at(-1).stars, lo = all[0].stars, mine = lv && Math.abs(m.stars - lv) <= 0.6;
+    for (const x of all) if (!cardMaps.has(x.md5)) cardMaps.set(x.md5, x.nm ?? x);
+    const dots = all.map((x) => `<button type="button" class="${ok.has(x.md5) ? '' : 'no'}${x.md5 === m.md5 && mine ? ' me' : ''}" style="--dc:${sheetColor(x.stars)}" data-sheet="${esc(x.md5)}" title="${esc(`★ ${f2(x.stars)} · ${x.version}`)}${x.md5 === m.md5 && mine ? ` · ${esc(t('la de tu nivel'))}` : ''}" aria-label="${esc(`★ ${f2(x.stars)} ${x.version}`)}"></button>`).join('');
+    const plays = all.reduce((a, x) => a + (x.playcount ?? 0), 0);
+    return `<article class="mset" data-md5="${esc(m.md5)}" data-mods="${mods}">
+      <div class="cv"><img src="${cover(s.id, 'card')}" alt="" loading="lazy" decoding="async"><div class="ms-tags">${exSort() === 'new' && isNew(m) && STABLE.has(m.status) && m.status !== 'loved' ? `<span class="tag ranked">${t('RANKED')}</span>` : statusTag(m.nm ?? m)}${all.some((x) => x.owned) ? `<span class="tag owned">${t('✓ LO TENÉS')}</span>` : ''}</div>
+        <div class="play" data-set="${s.id}" title="${t('Escuchar')}">▶</div><span class="ms-len">${mmss(m.length)}</span></div>
+      <div class="ms-b"><button type="button" class="t" data-sheet="${esc(m.md5)}" title="${t('Ver la ficha del mapa')}">${esc(m.title)}</button><div class="a">${esc(m.artist)}</div><div class="by">${t('mapeado por <b>{x}</b>', { x: esc(m.creator) })}</div>
+        <div class="ms-d">${dots}<span>★ ${lo === top ? f1(top) : `${f1(lo)} – ${f1(top)}`}</span></div>
+        <div class="ms-f"><span>${Math.round(m.bpm)} BPM</span>${plays ? `<span title="${t('jugadas')}">▷ ${Intl.NumberFormat(window.I18N.lang, { notation: 'compact', maximumSignificantDigits: 3 }).format(plays)}</span>` : ''}<span class="sp"></span>${favBtn(m.md5, 'inrow')}<a href="${mirror(s.id)}" title="${t('Descarga desde osu.direct (sin iniciar sesión)')}" aria-label=".osz">⬇</a></div></div>
+    </article>`;
+  }
+  // "Hoy", "Ayer", o la fecha: separa las tandas cuando está ordenado por lo más nuevo.
+  function exDay(d) {
+    const n = Math.floor(Date.now() / 864e5) - Math.floor(d / 864e5);
+    return n <= 0 ? t('Hoy') : n === 1 ? t('Ayer') : new Date(d).toLocaleDateString(window.I18N.lang, { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long', ...(n > 300 && { year: 'numeric' }) });
+  }
+  let exSeen = null;
+  function exMore() {
+    const E = similarState.ex, box = $('#p-result .sets');
+    if (!E || !box) return;
+    const lv = E.lv, next = E.list.slice(E.shown, E.shown + EX_STEP);
+    let html = '';
+    for (const s of next) {
+      if (E.sort === 'new') { const d = Math.floor(s.v / 864e5); if (d !== E.day) { E.day = d; html += `<h3 class="ms-day">${esc(exDay(s.v))}</h3>`; } }
+      html += exCard(s, lv);
+    }
+    box.insertAdjacentHTML('beforeend', html);
+    E.shown += next.length;
+    const end = $('#exEnd'); if (end) end.hidden = E.shown >= E.list.length;
+  }
+  const exNear = (lv) => { const f = similarState.filters.stars; return !!lv && !!f && f[0] === r1(Math.max(0, lv - 0.5)) && f[1] === r1(lv + 0.4); };
+  // Las dificultades fáciles (menos de 3.5★) se bajan aparte: acá hacen falta todas. Si ya bajaste por la lista, no se mueve nada.
+  function exLow() {
+    if (state.lowParts?.length && !similarState.refs.length) loadLow().then(() => { if (!similarState.ex || (similarState.ex.shown <= EX_STEP * 2 && !sheet)) renderSimilar(); }).catch(() => {});
+  }
+  function renderExplore(out, pool) {
+    setMaps({ setId: -1 }); // arma la lista de dificultades de cada canción, si falta
+    const base = baseLevel(), lv = base && normMods(lvMods(base)).replace('HD', '') === similarState.mods.replace('HD', '') ? base.stars : null, list = exSets(pool), sort = exSort();
+    similarState.ex = { list, sort, lv, shown: 0, day: null };
+    out.innerHTML = `<div class="exbar"><div class="seg" role="group" aria-label="${t('Ordenar')}">${EX_SORTS.map(([k, i, l]) => `<button type="button" class="btn${k === sort ? ' on' : ''}" data-exs="${k}" aria-pressed="${k === sort}">${i} ${t(l)}</button>`).join('')}</div>
+        ${lv ? `<button type="button" class="btn${exNear(lv) ? ' on' : ''}" data-exlv aria-pressed="${exNear(lv)}" title="${t('Solo los que tienen una dificultad cerca de tu nivel')}">🎯 ${t('De mi nivel (★{s})', { s: f1(r1(lv)) })}</button>` : ''}
+        <span class="muted">${t('{n} canciones', { n: list.length.toLocaleString(window.I18N.lang) })}</span></div>
+      ${list.length ? `<div class="sets"></div><div class="more" id="exEnd"><button type="button" class="btn" data-exmore>${t('Mostrar más')}</button></div>` : `<div class="empty">${t(wordsOf(similarState.text).length ? 'Ningún mapa coincide con ese texto y esos filtros.' : 'Ningún mapa cumple esos filtros. Probá abrir un poco los rangos.')}</div>`}`;
+    out.onclick = (e) => {
+      const s = e.target.closest('[data-exs]'); if (s) { similarState.sort = s.dataset.exs; renderSimilar(); return; }
+      if (e.target.closest('[data-exlv]')) { if (exNear(lv)) delete similarState.filters.stars; else similarState.filters.stars = [r1(Math.max(0, lv - 0.5)), r1(lv + 0.4)]; renderFilters(); renderSimilar(); return; }
+      if (e.target.closest('[data-exmore]')) exMore();
+    };
+    exSeen?.disconnect();
+    if (!list.length) return;
+    exMore();
+    exSeen = new IntersectionObserver((l) => { if (l.some((x) => x.isIntersecting)) exMore(); }, { rootMargin: '900px' });
+    exSeen.observe($('#exEnd'));
+  }
+
   function renderSimilar() {
     renderRefs();
     const out = $('#p-result');
     if (!similarState.ready) return;
     const words = wordsOf(similarState.text);
+    // Volver a la sección no la redibuja: seguís en el mismo lugar de la lista.
+    const F = similarState, key = JSON.stringify([F.refs.map((m) => m.md5), Object.entries(F.filters).map(([k, v]) => [k, ...v.map(String)]), F.onlyOwned, [...F.status], F.text, F.mods, F.sort, F.missing, F.pool.length, baseLevel()?.stars]);
+    if (key === F.drawn && out.firstElementChild) return;
+    F.drawn = key; F.ex = null; exSeen?.disconnect(); out.onclick = null;
     if (!similarState.refs.length && !words.length) {
       if (similarState.missing) { similarState.missing = false; out.innerHTML = `<div class="empty" style="margin-top:10px">${t('Ese mapa no está en la base (solo tiene mapas ranked, loved, qualified y pending de 1.5★ para arriba). Buscá otro arriba.')}</div>`; return; }
-      out.innerHTML = `<div class="empty" style="margin-top:10px">${t('Buscá un mapa arriba (o tocá "parecidos" en cualquier tarjeta) para ver mapas con el mismo estilo, o escribí en el filtro de texto para buscar en toda la base.')}</div>`;
-      return;
     }
     let pool = simPool();
     const yr = FILTERS.find((f) => f.key === 'year'), fy = similarState.filters.year;
@@ -4213,15 +4749,8 @@
     pool = pool.filter(statusOk);
     if (words.length) pool = pool.filter((m) => textOk(m, words));
     const { year, ...filters } = similarState.filters;
-    // Solo texto (sin mapa de referencia): los que coinciden, los más jugados primero.
-    if (!similarState.refs.length) {
-      const hits = pool.filter((m) => FILTERS.every((f) => f.key === 'year' || inRange(fget(f, m), filters[f.key])))
-        .sort((a, b) => (b.playcount ?? 0) - (a.playcount ?? 0));
-      out.innerHTML = hits.length
-        ? `<div class="muted" style="font-weight:700;margin:4px 0 12px">${t('Mostrando {n} de {m} mapas que coinciden', { n: Math.min(40, hits.length), m: hits.length })}</div><div class="maps">${hits.slice(0, 40).map((m) => mapCard(withHD(m, similarState.mods), { ppKey: ppKeyOf(m) })).join('')}</div>`
-        : `<div class="empty">${t('Ningún mapa coincide con ese texto y esos filtros.')}</div>`;
-      return;
-    }
+    // Sin mapa de referencia: todos los que cumplen, como el buscador de osu!.
+    if (!similarState.refs.length) { renderExplore(out, pool.filter((m) => FILTERS.every((f) => f.key === 'year' || inRange(fget(f, m), filters[f.key])))); return; }
     const res = L.findSimilar(pool, L.averageVector(similarState.refs.map(simRef)), {
       filters: { ...filters, exclude: new Set(similarState.refs.map((r) => r.md5)) }, limit: 40, scales: similarState.scales,
     });
@@ -4420,8 +4949,8 @@
 
   const farmScales = new Map(); // escalas de similitud por mod: se calculan una vez
   const FARM_KEY = 'osu-coach-farm-mods', FARM_STEP = 10; // mods elegidos en Perfil (como skillMods)
-  // pp con 98%. Con HR la base trae solo el SS: se estima con la misma proporción que sin mods.
-  const farmPp = (m) => (m.hr ? (m.pp.nm?.ss ? m.pp.hr.ss * (m.pp.nm[98] / m.pp.nm.ss) : 0) : m.pp?.[ppKeyOf(m)]?.[98] ?? 0);
+  // pp con 98%. Con HR la base trae solo el SS: se estima con la misma proporción que sin HR.
+  const farmPp = (m) => (m.hr ? (m.pp[m.dt ? 'dt' : 'nm']?.ss ? m.pp[ppKeyOf(m)].ss * (m.pp[m.dt ? 'dt' : 'nm'][98] / m.pp[m.dt ? 'dt' : 'nm'].ss) : 0) : m.pp?.[ppKeyOf(m)]?.[98] ?? 0);
   // Aviso para los que recién empiezan: los manda al camino por escalones.
   const startHint = () => `<div class="note starthint">🌱 ${t('¿Recién empezás? En <a href="#/empezar">Mapas → Empezando</a> tenés un camino por escalones, con mapas fáciles y consejos.')}</div>`;
   function renderProfile(user, scores, db) {
@@ -4510,8 +5039,10 @@
     const hrTop = top20.filter((s) => modsOf(s).includes('HR') && rateOf(modsOf(s)) === 1 && s.map.pp?.hr?.stars);
     const useHr = !useDt && hrTop.length > top20.length / 2 && hrTop.length >= 3;
     const useHd = top20.filter((s) => modsOf(s).includes('HD')).length > top20.length / 2;
-    const mainMods = normMods((useHd ? 'HD' : '') + (useDt ? 'DT' : useHr ? 'HR' : ''));
-    const recLevel = useDt ? { stars: median(dtTop.map((s) => s.map.pp.dt.stars)), bpm: median(dtTop.map((s) => s.map.bpm * 1.5)) }
+    // Y si la mayoría es con HR y DT juntos, con los dos.
+    const bothTop = dtTop.filter((s) => modsOf(s).includes('HR') && s.map.pp.hrdt?.stars), useBoth = useDt && bothTop.length > top20.length / 2;
+    const mainMods = normMods((useHd ? 'HD' : '') + (useDt ? 'DT' : '') + (useHr || useBoth ? 'HR' : ''));
+    const recLevel = useBoth ? { stars: median(bothTop.map((s) => s.map.pp.hrdt.stars)), bpm: median(bothTop.map((s) => s.map.bpm * 1.5)) } : useDt ? { stars: median(dtTop.map((s) => s.map.pp.dt.stars)), bpm: median(dtTop.map((s) => s.map.bpm * 1.5)) }
       : useHr ? { stars: median(hrTop.map((s) => s.map.pp.hr.stars)), bpm: level.bpm } : level;
     const auto = L.styleBpm(scores.map((s) => ({ bpm: s.map.bpm, rate: rateOf(modsOf(s)), style: s.map.style })));
     if (own) { spSave(user.username, auto); if (!$('#sub-resumen').hidden) renderResumen(); }
@@ -4780,7 +5311,7 @@
     if (state.desktop) { initClose(); renderOsuDir(); checkUpdate(); watchPlays(); watchSessions(); $('#appLink').hidden = true; $('#appSection').hidden = true; }
     if (loginMsg) $('#uStatus').textContent = loginMsg;
     // Con la sesión iniciada, "Tu perfil" se carga solo con tus top plays.
-    if (me && location.hash.startsWith('#/perfil')) { uInput.value = me.username; runProfile(me.username); }
+    if (me && /^#\/(perfil|mapa\/)/.test(location.hash)) { uInput.value = me.username; runProfile(me.username); }
     savePack();
     route();
     loadRecent().catch(() => {});

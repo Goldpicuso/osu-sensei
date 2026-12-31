@@ -22,6 +22,8 @@
       this.start = Math.max(0, this.objs[0].t - 1500);
       this.endT = Math.max(...this.objs.map((o) => o.end ?? o.t)) + 1500;
       this.time = this.start;
+      this.audioAt = 0; // en qué momento del mapa empieza el audio (la muestra de osu! arranca en el estribillo)
+      this.ofx = 0;
       if (opts.audioSrc) {
         this.audio = new Audio(opts.audioSrc);
         this.audio.preload = 'auto';
@@ -39,7 +41,7 @@
 
     // ---------- reloj ----------
     now() {
-      if (this.audio && this.playing && !this.audio.paused) return this.audio.currentTime * 1000;
+      if (this.audio && this.playing && !this.audio.paused) return this.audio.currentTime * 1000 + this.audioAt;
       if (this.playing) return this.time + (performance.now() - this.t0) * this.speed * this.d.rate;
       return this.time;
     }
@@ -48,7 +50,7 @@
       this.playing = true;
       this.t0 = performance.now();
       if (this.audio) {
-        this.audio.currentTime = Math.max(0, this.time / 1000);
+        this.audio.currentTime = Math.max(0, (this.time - this.audioAt) / 1000);
         this.audio.playbackRate = this.speed * this.d.rate;
         this.startAudio();
       }
@@ -77,10 +79,15 @@
       this.speed = s;
       if (was) this.play();
     }
+    // Repite un pedazo del mapa (null = sigue hasta el final).
+    setLoop(from, to) { this.loopAt = from == null ? null : [from, to]; }
+    dropAudio() { this.time = this.now(); this.t0 = performance.now(); this.audio?.pause(); this.audio = null; }
     setVolume(v) { if (this.audio) this.audio.volume = v; }
     // Música que llega después de abrir el visor (por ejemplo, bajada del espejo): si ya está sonando, sigue desde acá.
-    setAudio(src, volume = 0.35) {
+    // at: momento del mapa en que empieza ese audio.
+    setAudio(src, volume = 0.35, at = 0) {
       const t = this.now();
+      this.audioAt = at;
       this.audio?.pause();
       this.audio = new Audio(src);
       this.audio.preload = 'auto';
@@ -89,7 +96,7 @@
       this.watchAudio();
       if (this.playing) {
         this.time = t; this.t0 = performance.now();
-        this.audio.currentTime = Math.max(0, t / 1000);
+        this.audio.currentTime = Math.max(0, (t - at) / 1000);
         this.audio.playbackRate = this.speed * this.d.rate;
         this.startAudio();
       }
@@ -120,14 +127,15 @@
       const im = this.bgImg;
       if (!im) return;
       const w = this.c.width, h = this.c.height, small = document.createElement('canvas'), out = this.bg = document.createElement('canvas');
-      small.width = 260; small.height = 195; // achicar y agrandar = desenfoque
-      const k = Math.max(260 / im.width, 195 / im.height) * 1.03, iw = im.width * k, ih = im.height * k;
-      small.getContext('2d').drawImage(im, (260 - iw) / 2, (195 - ih) / 2, iw, ih);
+      const sh = Math.round((260 * h) / w);
+      small.width = 260; small.height = sh; // achicar y agrandar = desenfoque
+      const k = Math.max(260 / im.width, sh / im.height) * 1.03, iw = im.width * k, ih = im.height * k;
+      small.getContext('2d').drawImage(im, (260 - iw) / 2, (sh - ih) / 2, iw, ih);
       out.width = w; out.height = h;
       const x = out.getContext('2d');
       x.imageSmoothingQuality = 'high';
       x.drawImage(small, 0, 0, w, h);
-      x.fillStyle = 'rgba(0,0,0,.82)'; x.fillRect(0, 0, w, h);
+      x.fillStyle = `rgba(0,0,0,${this.opts.dim ?? 0.82})`; x.fillRect(0, 0, w, h);
     }
 
     // Dibuja una imagen del skin centrada. mult: escala extra; en "unidades 1x" de osu! (640x480).
@@ -147,8 +155,9 @@
       const w = this.c.clientWidth || 800, cw = Math.round(w * dpr);
       if (this.scale && cw === this.c.width) return;
       this.c.width = cw;
-      this.c.height = Math.round(w * 0.75 * dpr);
-      this.scale = this.c.width / W;
+      this.c.height = Math.round(w * (this.opts.ratio ?? 0.75) * dpr); // ratio: alto / ancho (4:3 si no se dice)
+      this.scale = Math.min(this.c.width / W, this.c.height / H);
+      this.ofx = (this.c.width - W * this.scale) / 2;
       this.paintBg();
       this.kick();
     }
@@ -165,21 +174,24 @@
       this.raf = null;
       if (this.dead) return;
       const t = this.now();
+      if (this.playing && this.loopAt && t >= this.loopAt[1]) { this.seek(this.loopAt[0]); return; }
       if (this.playing && t >= this.endT) { this.pause(); this.time = this.endT; }
       this.draw(t);
       this.opts.onTime?.(t);
       this.onDraw?.(t);
       if (this.playing) this.kick();
     }
-    px(x) { return (OX + x) * this.scale; }
+    px(x) { return (OX + x) * this.scale + this.ofx; }
     py(y) { return (OY + y) * this.scale; }
 
     draw(t) {
       const ctx = this.ctx, s = this.scale, r = this.r * s;
       if (this.bg) ctx.drawImage(this.bg, 0, 0); else ctx.clearRect(0, 0, this.c.width, this.c.height);
       // borde del área de juego
-      ctx.strokeStyle = '#ffffff12'; ctx.lineWidth = 1;
-      ctx.strokeRect(this.px(0), this.py(0), 512 * s, 384 * s);
+      if (!this.d.preview) {
+        ctx.strokeStyle = '#ffffff12'; ctx.lineWidth = 1;
+        ctx.strokeRect(this.px(0), this.py(0), 512 * s, 384 * s);
+      }
 
       const pre = this.d.preempt, fade = this.d.fadeIn;
       const visible = [];
@@ -190,9 +202,9 @@
       }
       // los más nuevos van abajo
       for (let i = visible.length - 1; i >= 0; i--) this.drawObject(visible[i], t, pre, fade, r);
-      for (const o of visible) this.drawFeedback(o, t, r);
+      if (!this.d.preview) for (const o of visible) this.drawFeedback(o, t, r); // en la vista previa no hay partida que corregir
       this.drawCursor(t);
-      this.drawKeys(t);
+      if (!this.d.preview) this.drawKeys(t);
     }
 
     color(o) {

@@ -3,6 +3,7 @@ import { ScoreDecoder, BeatmapDecoder } from 'osu-parsers';
 import { analyze } from '../../src/analyze.js';
 import { readReplayExtra } from '../../src/replayExtra.js';
 import { viewerData } from '../../src/viewerData.js';
+import { previewData } from '../../src/previewData.js';
 import { recommend, collectWeaknesses, playerLevel, buildPercentiles, FOCUS } from '../../src/recommend.js';
 import { buildScales, averageVector, findSimilar, traits, featureMeans } from '../../src/similar.js';
 import { mapPp, scorePp } from '../../src/pp.js';
@@ -29,6 +30,9 @@ export function mapInfoFromOsu(osuText, extra = {}) {
   try { p = mapPp(osuText); } catch { /* sin pp */ }
   return { ...fp, ...extra, stars: extra.stars ?? p?.nm?.stars ?? fp.stars, pp: p };
 }
+
+// Vista previa de un mapa (sin replay) para el visor.
+export const previewMap = (osuText, mods = '') => previewData(readMap(osuText), osuText, mods);
 
 // La base publicada viene en columnas (data/maps.json): la pasamos a objetos.
 export function decodeMaps(data) {
